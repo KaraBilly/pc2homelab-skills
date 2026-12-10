@@ -1,0 +1,32 @@
+# Tailscale node for remote access.
+#
+# Requires a tailnet auth key (TS_AUTHKEY) created at
+# https://login.tailscale.com/admin/settings/keys — prefer a tagged, ephemeral
+# or pre-authorized key. Never commit the key.
+#
+# The container needs NET_ADMIN and /dev/net/tun. Tailscale SSH and Funnel are
+# deliberately not enabled here; ask the user before exposing anything.
+
+services:
+  tailscale:
+    container_name: tailscale
+    image: ghcr.io/tailscale/tailscale:${TS_VERSION:-v1.80.2}
+    restart: ${RESTART_POLICY:-unless-stopped}
+    network_mode: host
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:?set TS_AUTHKEY in tailscale.env}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "false"
+      TS_EXTRA_ARGS: ${TS_EXTRA_ARGS:---advertise-tags=tag:homelab}
+    volumes:
+      - ${TS_STATE_DIR_HOST}:/var/lib/tailscale
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    healthcheck:
+      test: ["CMD", "tailscale", "status", "--json"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s

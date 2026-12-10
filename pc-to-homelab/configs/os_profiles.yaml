@@ -1,0 +1,176 @@
+# Operating-system profiles used by the assessment engine.
+#
+# Values are intentionally conservative and traceable to vendor documentation.
+# min_ram_gb for ZFS follows the widely used 1 GiB RAM per 1 TiB raw storage
+# guidance plus a 2 GiB base; it is a planning threshold, not a hard limit.
+# `verified` records whether the installer/remote-management claims were
+# validated against official docs when this profile was written.
+
+schema_version: "1.0"
+
+profiles:
+  - id: unraid
+    name: Unraid
+    family: unraid
+    positioning: NAS + Docker + VMs with mixed-size drive array
+    storage_engines: [unraid-array, btrfs, zfs]
+    filesystems: [xfs, btrfs, zfs, reiserfs]
+    docker: true
+    compose: false
+    vms: true
+    parity: true
+    mixed_disk_sizes: true
+    expansion: "add one drive at a time without rebuilding the array"
+    os_disk_requirement: "dedicated USB flash drive (license bound to the GUID)"
+    install_modes: [bare-metal-usb, try-before-buy-usb]
+    license: "paid, tiered by drive count; 30-day trial"
+    license_cost_usd: "49-129+"
+    min_ram_gb: 4
+    min_cpu: "x86-64 with AES-NI recommended"
+    hcl_url: "https://unraid.net/hardware"
+    docs_url: "https://docs.unraid.net/"
+    skill_adapter: manual-guided
+    automation_confidence: low
+    caveats:
+      - "Array starts only with a parity drive assigned; unassigned drives are not protected."
+      - "Do not describe parity as a backup."
+      - "USB boot drive failure is a known single point of failure; back up the flash drive."
+      - "Installer GUI is web-based on the LAN; the agent cannot complete it unattended."
+    verified: true
+
+  - id: openmediavault
+    name: OpenMediaVault
+    family: omv
+    positioning: lightweight Debian-based NAS
+    storage_engines: [mdadm, btrfs, zfs, snapraid, mergerfs]
+    filesystems: [ext4, xfs, btrfs, zfs]
+    docker: true
+    compose: true
+    vms: false
+    parity: true
+    mixed_disk_sizes: true
+    expansion: "grow mdadm arrays; snapraid+mergerfs supports mixed sizes"
+    os_disk_requirement: "dedicated system disk, 8 GiB minimum (16 GiB+ recommended)"
+    install_modes: [bare-metal-iso, debian-package]
+    license: "free (GPL)"
+    license_cost_usd: "0"
+    min_ram_gb: 2
+    min_cpu: "x86-64 or arm64"
+    hcl_url: "https://docs.openmediavault.org/en/stable/"
+    docs_url: "https://docs.openmediavault.org/"
+    skill_adapter: guided-and-scriptable
+    automation_confidence: medium
+    caveats:
+      - "Docker/Compose come from the omv-extras plugin, not the base install."
+      - "Debian package install on an existing Debian system is possible but pinning matters."
+    verified: true
+
+  - id: truenas-scale
+    name: TrueNAS SCALE
+    family: truenas
+    positioning: ZFS-first storage with apps
+    storage_engines: [zfs]
+    filesystems: [zfs]
+    docker: true
+    compose: true
+    vms: true
+    parity: true
+    mixed_disk_sizes: false
+    expansion: "add vdevs of equal-size disks; cannot grow a RAIDZ vdev by one disk"
+    os_disk_requirement: "dedicated boot device (SSD strongly recommended), 16 GiB minimum"
+    install_modes: [bare-metal-iso, vm]
+    license: "free (GPL); TrueNAS Enterprise is paid"
+    license_cost_usd: "0"
+    min_ram_gb: 8
+    min_cpu: "x86-64, 2 cores minimum, 4+ recommended"
+    hcl_url: "https://www.truenas.com/docs/scale/"
+    docs_url: "https://www.truenas.com/docs/scale/"
+    skill_adapter: manual-guided
+    automation_confidence: low
+    caveats:
+      - "ZFS wants roughly 1 GiB RAM per TiB of raw pool plus base; 16 GiB is the practical floor for 4x8TB."
+      - "Expanding a RAIDZ vdev by one disk is not supported; plan capacity up front."
+      - "Apps in recent releases are Docker-based via ix-applications; third-party Compose is not the native path."
+      - "Mirrored boot devices are recommended."
+    verified: true
+
+  - id: zimaos
+    name: ZimaOS
+    family: zimaos
+    positioning: simple NAS + app store for consumer hardware
+    storage_engines: [mergefs, btrfs, ext4, zfs]
+    filesystems: [ext4, btrfs, zfs]
+    docker: true
+    compose: true
+    vms: false
+    parity: false
+    mixed_disk_sizes: true
+    expansion: "add disks; pooling by mergefs, no parity by default"
+    os_disk_requirement: "dedicated SSD/USB, 16 GiB minimum"
+    install_modes: [bare-metal-usb, on-zimaboard]
+    license: "free"
+    license_cost_usd: "0"
+    min_ram_gb: 2
+    min_cpu: "x86-64"
+    hcl_url: "https://www.zimaspace.com/docs/zimaos/"
+    docs_url: "https://www.zimaspace.com/docs/zimaos/"
+    skill_adapter: manual-guided
+    automation_confidence: low
+    caveats:
+      - "Smaller ecosystem and community than OMV/Unraid; long-term support risk."
+      - "ZimaOS is designed to boot from USB on ZimaBoard; generic PC support is documented but less tested."
+    verified: false
+
+  - id: debian
+    name: Debian
+    family: debian-family
+    positioning: general-purpose Linux homelab base
+    storage_engines: [mdadm, btrfs, zfs, mergerfs-snapraid]
+    filesystems: [ext4, xfs, btrfs, zfs]
+    docker: true
+    compose: true
+    vms: false
+    parity: true
+    mixed_disk_sizes: true
+    expansion: "any layout you build; full control"
+    os_disk_requirement: "16 GiB minimum, 32 GiB recommended"
+    install_modes: [bare-metal-iso, existing-system]
+    license: "free (DFSG)"
+    license_cost_usd: "0"
+    min_ram_gb: 2
+    min_cpu: "x86-64 or arm64"
+    hcl_url: "https://wiki.debian.org/InstallingDebianOn"
+    docs_url: "https://www.debian.org/doc/"
+    skill_adapter: ansible-native
+    automation_confidence: high
+    caveats:
+      - "No vendor UI; everything is CLI/Ansible, which is this skill's strongest path."
+      - "Non-free firmware may be needed for some NICS/GPUs (installer includes it since Debian 12)."
+    verified: true
+
+  - id: ubuntu-server
+    name: Ubuntu Server LTS
+    family: debian-family
+    positioning: general-purpose Linux homelab base with long support
+    storage_engines: [mdadm, btrfs, zfs, mergerfs-snapraid]
+    filesystems: [ext4, xfs, btrfs, zfs]
+    docker: true
+    compose: true
+    vms: false
+    parity: true
+    mixed_disk_sizes: true
+    expansion: "any layout you build; full control"
+    os_disk_requirement: "25 GiB minimum for server install"
+    install_modes: [bare-metal-iso, existing-system]
+    license: "free"
+    license_cost_usd: "0"
+    min_ram_gb: 2
+    min_cpu: "x86-64 or arm64"
+    hcl_url: "https://ubuntu.com/certified"
+    docs_url: "https://ubuntu.com/server/docs"
+    skill_adapter: ansible-native
+    automation_confidence: high
+    caveats:
+      - "Snap-packaged Docker is discouraged; use the official apt repository."
+      - "netplan controls networking; do not hand-edit /etc/network/interfaces."
+    verified: true

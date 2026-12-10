@@ -1,0 +1,27 @@
+# Standalone PostgreSQL for non-Immich applications.
+# Never publish 5432 to the host. Reach it over the shared docker network.
+
+services:
+  postgresql:
+    container_name: homelab_postgres
+    image: docker.io/library/postgres:${POSTGRES_VERSION:-16.4}
+    restart: ${RESTART_POLICY:-unless-stopped}
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in postgresql.env}
+      POSTGRES_USER: ${POSTGRES_USER:-homelab}
+      POSTGRES_DB: ${POSTGRES_DB:-homelab}
+    volumes:
+      - ${PGDATA}:/var/lib/postgresql/data
+      - ${BACKUP_DIR}:/backups
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-homelab} -d ${POSTGRES_DB:-homelab}"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    networks:
+      - homelab
+
+networks:
+  homelab:
+    external: true
+    name: homelab

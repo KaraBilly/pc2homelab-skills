@@ -1,0 +1,81 @@
+# Immich — photo management stack (server + machine learning + postgres + redis)
+#
+# Rendered by scripts/deploy_service.py. Do not edit rendered copies in
+# /opt/homelab/stacks; edit this template.
+#
+# Security notes:
+#   * 2283 is bound to 127.0.0.1 by default. Expose it on the LAN only with
+#     IMMICH_BIND_IP, and never on a public interface.
+#   * IMMICH_VERSION must be identical for server and machine-learning images.
+
+services:
+  immich-server:
+    container_name: immich_server
+    image: ghcr.io/immich-app/immich-server:${IMMICH_VERSION}
+    restart: ${RESTART_POLICY:-unless-stopped}
+    command: ["start.sh", "immich"]
+    volumes:
+      - ${UPLOAD_LOCATION}:/usr/src/app/upload
+      - /etc/localtime:/etc/localtime:ro
+    env_file:
+      - immich.env
+    depends_on:
+      redis:
+        condition: service_healthy
+      database:
+        condition: service_healthy
+    ports:
+      - "${IMMICH_BIND_IP:-127.0.0.1}:${IMMICH_PORT:-2283}:2283"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2283/api/server/ping || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+  immich-machine-learning:
+    container_name: immich_machine_learning
+    image: ghcr.io/immich-app/immich-machine-learning:${IMMICH_VERSION}
+    restart: ${RESTART_POLICY:-unless-stopped}
+    volumes:
+      - ${MODEL_CACHE_LOCATION}:/cache
+    env_file:
+      - immich.env
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://127.0.0.1:3003/ping || exit 1"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+
+  redis:
+    container_name: immich_redis
+    image: docker.io/library/redis:${REDIS_VERSION}
+    restart: ${RESTART_POLICY:-unless-stopped}
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  database:
+    container_name: immich_postgres
+    image: docker.io/tensorchord/pgvecto-rs:${POSTGRES_VECTOR_VERSION}
+    restart: ${RESTART_POLICY:-unless-stopped}
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in immich.env}
+      POSTGRES_USER: ${DB_USERNAME:-immich}
+      POSTGRES_DB: ${DB_DATABASE_NAME:-immich}
+    volumes:
+      - ${DB_DATA_LOCATION}:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USERNAME:-immich} -d ${DB_DATABASE_NAME:-immich}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+volumes: {}

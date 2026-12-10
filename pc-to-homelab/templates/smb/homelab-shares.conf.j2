@@ -1,0 +1,36 @@
+# Samba share definitions for the HomeLab host.
+# Included from smb.conf by playbooks/configure_network.yml.
+#
+# Rules:
+#   * No anonymous write. guest ok = no everywhere.
+#   * Each share is restricted to the share user group.
+#   * SMB is LAN-only; never expose 445 to the internet (see references/network_security.md).
+
+[global]
+   server string = PC-to-Homelab
+   server role = standalone server
+   workgroup = WORKGROUP
+   security = user
+   map to guest = never
+   restrict anonymous = 2
+   smb encrypt = required
+   server min protocol = SMB3
+   disable netbios = yes
+   smb ports = 445
+
+{% for share in share_list %}
+[{{ share.name }}]
+   comment = {{ share.comment }}
+   path = {{ share.path }}
+   browseable = yes
+   read only = no
+   guest ok = no
+   valid users = {{ share_user }}
+   create mask = 0660
+   directory mask = 0770
+   force group = {{ share_user }}
+   vfs objects = recycle
+   recycle:repository = .recycle
+   recycle:keeptree = yes
+   recycle:versions = yes
+{% endfor %}

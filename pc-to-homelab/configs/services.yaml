@@ -1,0 +1,175 @@
+# Service catalog and Docker templates for PC-to-Homelab.
+#
+# Every image is pinned to a release tag that must be verified against the
+# upstream registry before deployment. `pin_verified: false` means the tag was
+# written from documented upstream practice and must be re-checked by the
+# agent (`docker manifest inspect ghcr.io/...:<tag>`) before `deploy_service`.
+
+schema_version: "1.0"
+
+defaults:
+  restart_policy: unless-stopped
+  compose_project_dir: /opt/homelab/stacks
+  data_root: /srv/homelab
+  log_driver: json-file
+  log_options:
+    max-size: "10m"
+    max-file: "3"
+  healthcheck_interval: 30s
+  healthcheck_timeout: 5s
+  healthcheck_retries: 3
+
+services:
+  - id: immich
+    name: Immich
+    priority: P0
+    image: ghcr.io/immich-app/immich-server
+    pinned_tag: v1.129.0
+    pin_verified: false
+    compose_template: templates/docker-compose/immich.yml
+    env_template: templates/docker-compose/immich.env.example
+    web_port: 2283
+    needs: [postgresql, redis]
+    data_dirs:
+      - ${DATA_ROOT}/immich/upload
+      - ${DATA_ROOT}/immich/postgres
+      - ${DATA_ROOT}/immich/model-cache
+    backup_subjects: [database, uploads]
+    ram_gb_estimate: 4
+    notes:
+      - "Machine-learning container is CPU-heavy; pin it or run it on a separate host if the CPU is old."
+      - "IMMICH_VERSION must match across server and machine-learning images."
+      - "Do not expose 2283 to the internet directly; use Tailscale."
+    health_url: "http://127.0.0.1:2283/api/server/ping"
+
+  - id: postgresql
+    name: PostgreSQL
+    priority: P0
+    image: docker.io/library/postgres
+    pinned_tag: "16.4"
+    pin_verified: false
+    compose_template: templates/docker-compose/postgresql.yml
+    web_port: null
+    needs: []
+    data_dirs:
+      - ${DATA_ROOT}/postgres
+    backup_subjects: [database]
+    ram_gb_estimate: 1
+    notes:
+      - "Only publish on a private Docker network; never map 5432 to the host unless required."
+      - "Use POSTGRES_PASSWORD from the secrets file, not the compose file."
+
+  - id: redis
+    name: Redis
+    priority: optional
+    image: docker.io/library/redis
+    pinned_tag: "7.4-alpine"
+    pin_verified: false
+    compose_template: templates/docker-compose/redis.yml
+    web_port: null
+    needs: []
+    data_dirs:
+      - ${DATA_ROOT}/redis
+    backup_subjects: [database]
+    ram_gb_estimate: 0.25
+    notes:
+      - "Valkey is the maintained fork; prefer it for new deployments if Immich supports it."
+
+  - id: tailscale
+    name: Tailscale
+    priority: P0
+    image: ghcr.io/tailscale/tailscale
+    pinned_tag: v1.80.2
+    pin_verified: false
+    compose_template: templates/docker-compose/tailscale.yml
+    web_port: null
+    needs: []
+    data_dirs:
+      - ${DATA_ROOT}/tailscale
+    backup_subjects: [state]
+    ram_gb_estimate: 0.05
+    notes:
+      - "Requires TS_AUTHKEY from the user's tailnet; use an auth key with a tag, not a user key."
+      - "Set up Tailscale SSH or serve only after the user confirms."
+      - "TS_STATE_DIR must persist, or the node rejoins under a new name."
+
+  - id: portainer
+    name: Portainer CE
+    priority: P1
+    image: docker.io/portainer/portainer-ce
+    pinned_tag: "2.21.4"
+    pin_verified: false
+    compose_template: templates/docker-compose/portainer.yml
+    web_port: 9443
+    needs: []
+    data_dirs:
+      - ${DATA_ROOT}/portainer
+    backup_subjects: [state]
+    ram_gb_estimate: 0.15
+    notes:
+      - "9443 serves HTTPS with a self-signed cert; keep it on the LAN."
+      - "Mounting the Docker socket grants root-equivalent control; document this to the user."
+
+  - id: syncthing
+    name: Syncthing
+    priority: P1
+    image: docker.io/syncthing/syncthing
+    pinned_tag: "1.28.0"
+    pin_verified: false
+    compose_template: templates/docker-compose/syncthing.yml
+    web_port: 8384
+    needs: []
+    data_dirs:
+      - ${DATA_ROOT}/syncthing/config
+      - ${DATA_ROOT}/sync
+    backup_subjects: [config]
+    ram_gb_estimate: 0.3
+    notes:
+      - "Bind the UI to localhost or the LAN; set a GUI password."
+      - "File sync is not backup: deletions propagate."
+
+  - id: uptime-kuma
+    name: Uptime Kuma
+    priority: P1
+    image: docker.io/louislam/uptime-kuma
+    pinned_tag: "1.23.16"
+    pin_verified: false
+    compose_template: templates/docker-compose/uptime-kuma.yml
+    web_port: 3001
+    needs: []
+    data_dirs:
+      - ${DATA_ROOT}/uptime-kuma
+    backup_subjects: [database]
+    ram_gb_estimate: 0.2
+    notes:
+      - "Its SQLite DB is the whole configuration; back it up."
+      - "Notifications require user-provided SMTP/webhook credentials."
+
+  - id: mcp-services
+    name: MCP Services Template
+    priority: P1
+    image: build-local
+    pinned_tag: skeleton
+    pin_verified: false
+    compose_template: templates/docker-compose/mcp-services.yml
+    web_port: null
+    needs: []
+    data_dirs:
+      - ${DATA_ROOT}/mcp
+    backup_subjects: [config]
+    ram_gb_estimate: 0.5
+    notes:
+      - "Skeleton only. MCP servers vary widely; add a service definition per server."
+      - "Follow PRD section 8: MCP is optional and not required for Phase 1."
+
+# Default application bundles per user scenario.
+bundles:
+  photo-nas:
+    description: Family photo backup + NAS
+    services: [immich, postgresql, redis, tailscale, portainer]
+  base-nas:
+    description: Minimal file server with remote access and monitoring
+    services: [tailscale, portainer, uptime-kuma]
+  full-homelab:
+    description: Photo management, sync, monitoring, and MCP runtime
+    services: [immich, postgresql, redis, tailscale, portainer, syncthing, uptime-kuma, mcp-services]

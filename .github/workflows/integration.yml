@@ -1,0 +1,83 @@
+name: integration
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  unit:
+    name: unit tests (python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Run unit tests
+        working-directory: pc-to-homelab
+        run: python -m unittest discover -s tests -v
+
+  unit-no-pyyaml:
+    name: unit tests without PyYAML
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Confirm PyYAML is absent
+        run: python -c "import yaml" && exit 1 || true
+      - name: Run unit tests
+        working-directory: pc-to-homelab
+        run: python -m unittest discover -s tests -v
+
+  integration-linux:
+    name: integration (Debian container, no PyYAML)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run container integration tests
+        working-directory: pc-to-homelab
+        env:
+          P2H_REQUIRE_DOCKER: "1"
+        run: |
+          python3 -m unittest tests.integration.test_linux_container -v
+
+  skill-contract:
+    name: skill package contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate skill frontmatter and referenced files
+        working-directory: pc-to-homelab
+        run: |
+          python3 - <<'PY'
+          import re, sys
+          from pathlib import Path
+          root = Path(".")
+          text = (root / "SKILL.md").read_text()
+          assert text.startswith("---\n"), "frontmatter must be first"
+          front = re.match(r"^---\n(.*?)\n---", text, re.DOTALL).group(1)
+          for required in ("name: pc-to-homelab", "description:", "agent_created: true"):
+              assert required in front, f"missing {required}"
+          missing = [
+              rel for rel in re.findall(r"`((?:scripts|configs|references|playbooks|templates)/[^`*\s]+)`", text)
+              if not rel.endswith("/") and not (root / rel).exists()
+          ]
+          print("missing paths:", missing)
+          sys.exit(1 if missing else 0)
+          PY
+      - name: Installer dry run
+        working-directory: pc-to-homelab
+        run: |
+          bash -n install.sh
+          ./install.sh --target all

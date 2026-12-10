@@ -1,0 +1,39 @@
+{
+  "blockdevices": [
+    {
+      "name": "nvme0n1",
+      "path": "/dev/nvme0n1",
+      "type": "disk",
+      "size": 1000204886016,
+      "ro": false,
+      "model": "WD Blue SN570 1TB",
+      "serial": "2151A4B5C6D7",
+      "tran": "nvme",
+      "fstype": null,
+      "mountpoints": [null],
+      "rota": 0,
+      "log-sec": 512,
+      "phy-sec": 512,
+      "children": [
+        {
+          "name": "nvme0n1p1",
+          "path": "/dev/nvme0n1p1",
+          "type": "part",
+          "size": 1073741824,
+          "fstype": "vfat",
+          "mountpoints": ["/boot/efi"],
+          "parttype": "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
+        },
+        {
+          "name": "nvme0n1p2",
+          "path": "/dev/nvme0n1p2",
+          "type": "part",
+          "size": 998467043328,
+          "fstype": "ext4",
+          "mountpoints": ["/"],
+          "parttype": "0fc63daf-8483-4772-8e79-3d69d8477de4"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+# Redis cache. No host port mapping; internal network only.
+
+services:
+  redis:
+    container_name: homelab_redis
+    image: docker.io/library/redis:${REDIS_VERSION:-7.4-alpine}
+    restart: ${RESTART_POLICY:-unless-stopped}
+    command: ["redis-server", "--appendonly", "yes", "--save", "900 1"]
+    volumes:
+      - ${REDIS_DATA}:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - homelab
+
+networks:
+  homelab:
+    external: true
+    name: homelab

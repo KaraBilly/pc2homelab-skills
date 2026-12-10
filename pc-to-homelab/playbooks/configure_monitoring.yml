@@ -1,0 +1,63 @@
+---
+# Configure monitoring: smartd + a lightweight health timer.
+#
+# Risk level: 1. No host networking changes.
+#
+# Usage:
+#   ansible-playbook -i inventory playbooks/configure_monitoring.yml
+
+- name: Configure monitoring
+  hosts: homelab
+  become: true
+  gather_facts: false
+  vars:
+    homelab_root: /srv/homelab
+    skill_dir: "{{ playbook_dir }}/.."
+  tasks:
+    - name: Install smartmontools
+      ansible.builtin.apt:
+        name: smartmontools
+        state: present
+        update_cache: true
+
+    - name: Enable smartd
+      ansible.builtin.systemd:
+        name: smartd
+        enabled: true
+        state: started
+
+    - name: Install a daily health-check timer
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/p2h-health.service
+        content: |
+          [Unit]
+          Description=PC-to-Homelab health check
+          After=docker.service
+
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/bin/python3 {{ skill_dir }}/scripts/health_check.py --state-dir {{ homelab_root }}/.p2h-state --json
+          StandardOutput=append:/var/log/p2h-health.log
+        mode: "0644"
+
+    - name: Install the timer unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/p2h-health.timer
+        content: |
+          [Unit]
+          Description=Run the HomeLab health check daily
+
+          [Timer]
+          OnCalendar=daily
+          Persistent=true
+
+          [Install]
+          WantedBy=timers.target
+        mode: "0644"
+
+    - name: Enable the timer
+      ansible.builtin.systemd:
+        name: p2h-health.timer
+        enabled: true
+        state: started
+        daemon_reload: true

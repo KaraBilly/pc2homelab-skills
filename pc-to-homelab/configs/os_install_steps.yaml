@@ -1,0 +1,115 @@
+# configs/os_install_steps.yaml
+#
+# Machine-readable installation guides. scripts/os_install_guide.py renders
+# these for the chosen OS. The agent never executes the media-writing commands;
+# it shows them and waits for the user to confirm the target device.
+#
+# Placeholders: {device} (USB device path), {iso} (ISO path), {host} (hostname).
+
+schema_version: "1.0"
+
+profiles:
+  debian:
+    display_name: Debian 12/13
+    iso_url: https://www.debian.org/download
+    media_tool: dd
+    steps:
+      - "Download the Debian netinst ISO and verify its SHA256 against the official checksum page."
+      - "Identify the USB device with `lsblk -o NAME,SIZE,MODEL,TRAN`. Confirm by size and model, not by name alone."
+      - "Write the image: `sudo dd if={iso} of={device} bs=4M status=progress oflag=sync conv=fsync` (this erases the USB)."
+      - "Boot the target PC from the USB (F12/F2/Del at power-on; exact key depends on the board)."
+      - "In the installer choose: language, hostname `{host}`, no root login (use sudo), create your user."
+      - "Partitioning: select `Guided - use entire disk` ONLY on the dedicated OS disk. If the OS disk also holds data, stop and re-plan."
+      - "Software selection: uncheck all desktops; check `SSH server` and `standard system utilities`."
+      - "Install GRUB to the OS disk, reboot, remove the USB."
+      - "Verify UEFI/BIOS mode matches the plan: `ls /sys/firmware/efi` (exists = UEFI)."
+      - "Return to the agent: it will run `playbooks/prepare_system.yml --check` next."
+    bios_checks:
+      - "SATA mode: AHCI (not RAID/RST) unless you intend to use the controller's RAID."
+      - "Enable UEFI boot and disable CSM if the installer supports it."
+      - "Disable Secure Boot only if a bootable tool requires it; Debian/Ubuntu are signed."
+      - "Enable wake-on-LAN and power-on-after-power-loss in firmware if 24x7 uptime matters."
+    rollback: "None. Reinstalling overwrites the OS disk. Back up before starting."
+
+  ubuntu-server:
+    display_name: Ubuntu Server LTS
+    iso_url: https://ubuntu.com/download/server
+    media_tool: dd
+    steps:
+      - "Download the Ubuntu Server LTS ISO and verify its SHA256."
+      - "Identify the USB device: `lsblk -o NAME,SIZE,MODEL,TRAN`."
+      - "Write the image: `sudo dd if={iso} of={device} bs=4M status=progress oflag=sync conv=fsync`."
+      - "Boot from USB and select `Try or Install Ubuntu Server`."
+      - "Network: let DHCP assign an address; a static lease is configured later."
+      - "Storage: use the whole OS disk only. Do NOT enable ZFS-on-root unless the plan says so."
+      - "Profile: create your user; enable `Install OpenSSH server`; skip snaps you do not need."
+      - "Reboot and confirm SSH works before running any playbook."
+    bios_checks:
+      - "UEFI boot preferred; Ubuntu supports legacy BIOS but UEFI is simpler to reason about."
+      - "Ensure the NIC is enabled in firmware and PXE is disabled unless used."
+      - "Set the boot order to the OS disk after install."
+    rollback: "None for the OS disk. Back up before starting."
+
+  openmediavault:
+    display_name: OpenMediaVault 7
+    iso_url: https://www.openmediavault.org/download.html
+    media_tool: dd
+    steps:
+      - "Download the OMV ISO and write it to USB with `dd` or Etcher."
+      - "Boot the installer; choose the dedicated system disk (8 GiB minimum, 16 GiB+ recommended)."
+      - "Set the root password and complete the install; reboot."
+      - "Open the web UI on the LAN, change the admin password, and set the hostname."
+      - "Enable SSH in the UI so the agent can run verification commands."
+      - "Data disks are configured in the UI by the user; the agent provides the plan and verifies with `lsblk`/`findmnt`."
+      - "Optional: install omv-extras and the Docker plugin if the plan includes containers."
+    bios_checks:
+      - "AHCI mode; disable any fake RAID unless you plan to use it."
+      - "UEFI or legacy both work; match what you installed."
+    rollback: "None for the system disk. Data disks are untouched unless you explicitly initialize them."
+
+  truenas-scale:
+    display_name: TrueNAS SCALE
+    iso_url: https://www.truenas.com/download-truenas-scale/
+    media_tool: dd
+    steps:
+      - "Download the SCALE ISO and write it to USB."
+      - "Boot the installer and select the dedicated boot device (mirrored boot devices are recommended)."
+      - "Set the admin password, reboot, and open the web UI."
+      - "Do not create pools until the agent has re-validated disks and given you the exact vdev layout."
+      - "Pool creation is UI-only; after creation, verify with `zpool status`."
+      - "Apps use ix-applications, not arbitrary Compose. Confirm the plan does not expect Compose stacks here."
+    bios_checks:
+      - "UEFI strongly recommended. Secure Boot may need to be disabled for some boot media."
+      - "AHCI mode; HBA/JBOD for add-in controllers, never hardware RAID."
+    rollback: "None. Pool destruction is irreversible without backups."
+
+  unraid:
+    display_name: Unraid 7
+    iso_url: https://unraid.net/download
+    media_tool: unraid-usb-creator
+    steps:
+      - "Use the official Unraid USB Creator on the machine you are currently using to write the flash drive."
+      - "Register or start the 30-day trial; the license binds to the USB GUID."
+      - "Back up the flash drive after setup (a failed USB is a known single point of failure)."
+      - "Boot the target PC from the USB and open the web GUI."
+      - "Assign the parity disk (must be >= the largest data disk) and the data disks; start the array."
+      - "Do not format a disk that holds data; Unraid mounts existing filesystems in the array."
+      - "Install the Community Applications plugin only if you accept third-party code."
+    bios_checks:
+      - "Boot from USB; enable legacy boot if the board's UEFI refuses the stick."
+      - "Set the USB as first boot device."
+    rollback: "Array configuration can be rebuilt, but a formatted data disk loses its data. Backups required."
+
+  zimaos:
+    display_name: ZimaOS
+    iso_url: https://www.zimaspace.com/docs/zimaos/
+    media_tool: dd
+    steps:
+      - "Download the ZimaOS USB installer and write it to USB."
+      - "Verify the target PC is supported; generic-PC support is less tested than ZimaBoard."
+      - "Boot from USB and follow the installer; choose the system disk."
+      - "Open the web UI and complete initial setup."
+      - "Disk pooling is UI-driven; confirm the plan's expectations before creating storage."
+    bios_checks:
+      - "UEFI preferred. Match the installer's expectations."
+    rollback: "None for the system disk."

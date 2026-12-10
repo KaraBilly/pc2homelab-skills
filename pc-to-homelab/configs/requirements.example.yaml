@@ -1,0 +1,29 @@
+# User requirements for the HomeLab plan.
+#
+# Copy this file, edit it, and pass it to generate_plan.py:
+#   python3 scripts/generate_plan.py --requirements requirements.yaml
+#
+# Ask the user about each field instead of assuming. Defaults below match the
+# PRD's example user (photo management + NAS + Docker + MCP + remote access).
+
+photo_management: true        # Immich / photo library
+files_sharing: true           # SMB shares for the household
+docker_apps: true             # self-hosted apps in containers
+virtual_machines: false       # run VMs on this host
+remote_access: true           # access from outside the LAN (Tailscale)
+mcp_runtime: false            # host long-lived MCP services
+file_sync: false              # Syncthing between devices
+monitoring: true              # Uptime Kuma + SMART monitoring
+
+# Safety preferences.
+existing_data_must_be_preserved: true
+budget_sensitive: false
+
+# novice | comfortable | expert
+admin_expertise: comfortable
+
+# Best-effort uptime target, hours.
+max_downtime_hours: 4
+
+# Optional: prefer ZFS even if it costs RAM/capacity.
+zfs_priority: false

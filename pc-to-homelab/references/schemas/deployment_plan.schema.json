@@ -1,0 +1,107 @@
+[
+  {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://pc-to-homelab.local/schemas/deployment_plan.schema.json",
+    "title": "PC-to-Homelab deployment plan",
+    "description": "Phased, resumable plan. Level 3 steps must carry separate approval, abort conditions and an explicit target list.",
+    "type": "object",
+    "required": ["schema_version", "generated_from", "scope", "recommended_os", "storage_plan", "steps", "global_policies", "plan_digest"],
+    "properties": {
+      "schema_version": {"const": "1.0"},
+      "generated_from": {
+        "type": "object",
+        "required": ["hostname", "inventory_digest"],
+        "properties": {
+          "hostname": {"type": "string"},
+          "inventory_generated_at": {"type": "string"},
+          "inventory_digest": {"type": "string"}
+        }
+      },
+      "scope": {"enum": ["phase1", "phase2", "phase3", "phase4", "all"]},
+      "recommended_os": {
+        "type": "object",
+        "required": ["id", "name", "score"],
+        "properties": {
+          "id": {"type": "string"},
+          "name": {"type": "string"},
+          "score": {"type": "number", "minimum": 0, "maximum": 100},
+          "install_modes": {"type": "array", "items": {"type": "string"}}
+        }
+      },
+      "storage_plan": {
+        "type": "object",
+        "required": ["layout", "filesystem", "disk_count"],
+        "properties": {
+          "layout": {"type": "string"},
+          "filesystem": {"type": "string"},
+          "disk_count": {"type": "integer", "minimum": 0},
+          "parity_disks": {"type": "integer", "minimum": 0},
+          "theoretical_capacity_bytes": {"type": "integer", "minimum": 0},
+          "snapshots": {"type": "boolean"},
+          "notes": {"type": "array", "items": {"type": "string"}}
+        }
+      },
+      "approved_disk_targets": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["name", "serial"],
+          "properties": {
+            "name": {"type": "string"},
+            "serial": {"type": "string"},
+            "path": {"type": "string"},
+            "size_bytes": {"type": "integer"}
+          }
+        }
+      },
+      "steps": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "object",
+          "required": ["id", "phase", "title", "level", "approval", "idempotent", "verify", "rollback", "status"],
+          "properties": {
+            "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$"},
+            "phase": {"type": "string"},
+            "title": {"type": "string"},
+            "kind": {"enum": ["readonly", "human-gate", "manual-gated", "ansible", "compose", "validate"]},
+            "level": {"type": "integer", "minimum": 0, "maximum": 3},
+            "approval": {"enum": ["none", "show-changes", "explicit-confirmation", "separate-explicit-confirmation"]},
+            "idempotent": {"type": "boolean"},
+            "commands": {"type": "array", "items": {"type": "string"}},
+            "verify": {"type": "string"},
+            "abort_if": {"type": ["string", "null"]},
+            "rollback": {"type": "string"},
+            "destructive_targets": {"type": "array", "items": {"type": "string"}},
+            "depends_on": {"type": "array", "items": {"type": "string"}},
+            "status": {"enum": ["pending", "running", "done", "failed", "skipped", "blocked"]}
+          },
+          "allOf": [
+            {
+              "if": {"properties": {"level": {"const": 3}}, "required": ["level"]},
+              "then": {
+                "required": ["abort_if", "confirm_phrase"],
+                "properties": {
+                  "approval": {"const": "separate-explicit-confirmation"},
+                  "confirm_phrase": {"const": "CONFIRM DESTRUCTIVE"}
+                }
+              }
+            }
+          ]
+        }
+      },
+      "global_policies": {
+        "type": "object",
+        "required": ["plan_approval_required", "never_format_without_serial", "never_describe_raid_as_backup"],
+        "properties": {
+          "plan_approval_required": {"const": true},
+          "level_3_requires_phrase": {"const": "CONFIRM DESTRUCTIVE"},
+          "never_format_without_serial": {"const": true},
+          "never_describe_raid_as_backup": {"const": true},
+          "resume_supported": {"type": "boolean"}
+        }
+      },
+      "plan_digest": {"type": "string", "minLength": 8}
+    }
+  }
+]

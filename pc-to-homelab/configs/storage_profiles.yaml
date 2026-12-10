@@ -1,0 +1,125 @@
+# Filesystem and storage-layout capabilities.
+# `production` marks layouts this skill will recommend without extra warning.
+# `requires` lists facts the layout needs before it is safe to plan.
+
+schema_version: "1.0"
+
+filesystems:
+  - id: ext4
+    production: true
+    snapshots: false
+    checksums: false
+    grow: true
+    shrink: false
+    mixed_disk_sizes: true
+    over_mdadm: true
+    notes: "Default safe choice for single disks and mdadm arrays."
+  - id: xfs
+    production: true
+    snapshots: false
+    checksums: false
+    grow: true
+    shrink: false
+    mixed_disk_sizes: true
+    over_mdadm: true
+    notes: "Unraid array default. Cannot shrink."
+  - id: btrfs
+    production: true
+    snapshots: true
+    checksums: true
+    grow: true
+    shrink: true
+    mixed_disk_sizes: true
+    over_mdadm: false
+    notes: "Use raid1 or single; raid5/6 is not production-ready."
+  - id: zfs
+    production: true
+    snapshots: true
+    checksums: true
+    grow: true
+    shrink: false
+    mixed_disk_sizes: false
+    over_mdadm: false
+    notes: "Never on top of mdadm or hardware RAID. Plan vdevs up front."
+
+layouts:
+  - id: single-disk
+    needs_disks: 1
+    protection: none
+    backup_required: true
+    notes: "No redundancy. Acceptable for a test host or the OS disk only."
+  - id: mdadm-raid1
+    needs_disks: 2
+    equal_size: false
+    protection: one-disk
+    backup_required: true
+    notes: "2-disk mirror; usable capacity equals the smaller disk."
+  - id: mdadm-raid5
+    needs_disks: 3
+    equal_size: true
+    protection: one-disk
+    backup_required: true
+    notes: "Write-hole risk and slow rebuild; prefer raid1 or zfs raidz1 for 3+ disks."
+  - id: zfs-mirror
+    needs_disks: 2
+    equal_size: false
+    protection: one-disk
+    ram_multiplier: 1.0
+    backup_required: true
+    notes: "Pairs of disks; grows by adding mirror pairs."
+  - id: zfs-raidz1
+    needs_disks: 3
+    equal_size: true
+    protection: one-disk
+    ram_multiplier: 1.0
+    backup_required: true
+    notes: "One-disk tolerance; expansion needs a new vdev."
+  - id: zfs-raidz2
+    needs_disks: 4
+    equal_size: true
+    protection: two-disks
+    ram_multiplier: 1.0
+    backup_required: true
+    notes: "Two-disk tolerance; recommended for 6+ disks."
+  - id: btrfs-raid1
+    needs_disks: 2
+    equal_size: false
+    protection: one-disk
+    backup_required: true
+    notes: "Mirrors metadata and data; usable ~= half raw."
+  - id: mergerfs-snapraid
+    needs_disks: 3
+    equal_size: false
+    protection: one-disk (parity)
+    backup_required: true
+    notes: "Good fit for mixed drive sizes; requires a parity disk >= largest data disk."
+  - id: unraid-array
+    needs_disks: 2
+    equal_size: false
+    protection: one-disk (parity)
+    backup_required: true
+    notes: "Parity disk must be >= the largest data disk."
+
+# Hard safety gates enforced by generate_plan.py.
+safety:
+  never_format_without_confirmation: true
+  never_reuse_disk_with_data_risk_protected: true
+  require_serial_for_destructive_steps: true
+  require_explicit_target_paths: true
+  immutable_snapshot_before_format: false
+  minimum_free_space_for_plan_gb: 10
+
+# Data-protection tiers the plan must disambiguate (PRD Module 9).
+protection_tiers:
+  - id: raid-redundancy
+    survives: "single disk failure while the array is online"
+    does_not_survive: "controller failure, filesystem corruption, ransomware, user deletion"
+  - id: filesystem-snapshot
+    survives: "accidental modification/deletion on the same pool"
+    does_not_survive: "pool loss, disk failure"
+  - id: local-backup
+    survives: "pool loss, accidental deletion"
+    does_not_survive: "fire, theft, flood, power surge"
+  - id: offsite-backup
+    survives: "site loss, ransomware if versioned"
+    does_not_survive: "unverified restores"

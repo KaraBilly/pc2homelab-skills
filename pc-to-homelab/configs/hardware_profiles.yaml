@@ -1,0 +1,86 @@
+# Hardware capability profiles: coarse classes used for planning.
+# These are planning heuristics, not benchmark claims.
+
+schema_version: "1.0"
+
+cpu_classes:
+  - id: low
+    when: "threads < 4"
+    score: 1
+  - id: modest
+    when: "4 <= threads < 8"
+    score: 2
+  - id: capable
+    when: "8 <= threads < 16"
+    score: 3
+  - id: strong
+    when: "threads >= 16"
+    score: 4
+
+ram_classes:
+  - id: minimal
+    when: "total_gb < 8"
+    score: 1
+    note: "not enough for ZFS + Immich + databases in one host"
+  - id: adequate
+    when: "8 <= total_gb < 16"
+    score: 2
+  - id: comfortable
+    when: "16 <= total_gb < 32"
+    score: 3
+  - id: generous
+    when: "32 <= total_gb < 64"
+    score: 4
+  - id: ample
+    when: "total_gb >= 64"
+    score: 5
+
+# Extra RAM needed for ZFS ARC beyond the base OS/apps estimate.
+zfs_ram_per_raw_tib_gb: 1
+zfs_base_ram_gb: 2
+
+# Per-service RAM planning estimates (idle+typical small household use).
+service_ram_gb:
+  immich-server: 2
+  immich-machine-learning: 2
+  postgresql: 1
+  redis: 0.25
+  tailscale: 0.05
+  portainer: 0.15
+  syncthing: 0.3
+  uptime-kuma: 0.2
+  mcp-services: 0.5
+  docker-engine-overhead: 0.5
+
+# Rough disk overhead factors used when estimating usable capacity.
+usable_capacity_factors:
+  ext4: 0.97
+  xfs: 0.97
+  btrfs-raid1: 0.45
+  btrfs-single: 0.96
+  zfs-raidz1: 0.72
+  zfs-raidz2: 0.62
+  zfs-mirror: 0.45
+  mdadm-raid1: 0.45
+  mdadm-raid5: 0.70
+  mdadm-raid6: 0.60
+  unraid-array: 0.85
+  mergerfs-snapraid: 0.90
+  single-disk: 0.95
+
+# Relative power draw planning estimates for 24x7 operation (watts).
+# Very rough; used only to warn about electricity cost, never to size hardware.
+power_watts:
+  idle_per_cpu_thread: 2
+  idle_per_hdd: 5
+  idle_per_ssd: 1
+  base_motherboard: 12
+  zfs_cache_extra: 3
+
+# Minimum storage for a given application set.
+service_storage_gb:
+  immich: 1
+  sqlite_databases: 1
+  docker_images: 20
+  logs: 2
+  snapshots_headroom: 10

@@ -1,0 +1,132 @@
+# Risk classification and approval requirements (PRD section 6).
+# The validator (`generate_plan.py --check`) refuses to mark a plan ready if a
+# step's level exceeds the approval granted for that level.
+
+schema_version: "1.0"
+
+levels:
+  0:
+    name: readonly
+    auto_execute: true
+    approval: none
+    examples:
+      - detect hardware
+      - read SMART
+      - list containers
+      - read logs
+  1:
+    name: low-risk
+    auto_execute: true
+    approval: show-changes
+    requires_before_apply:
+      - show the exact files/paths created
+      - be idempotent
+    examples:
+      - create directories under /srv/homelab
+      - render a compose file without starting it
+      - deploy a stateless container with no host mounts
+      - run health checks
+  2:
+    name: confirm
+    auto_execute: false
+    approval: explicit-confirmation
+    requires_before_apply:
+      - show a diff or command preview
+      - state rollback path
+      - record the decision in execution_state.json
+    examples:
+      - change network configuration
+      - change firewall rules
+      - install packages
+      - modify storage configuration (mount, pool create on blank disks)
+      - update a core service
+  3:
+    name: destructive
+    auto_execute: false
+    approval: separate-explicit-confirmation
+    requires_before_apply:
+      - target device path AND serial AND model AND size
+      - current data state (partition table, filesystem, mount points)
+      - predicted effect and estimated data at risk
+      - rollback possibility (usually none)
+      - the exact command string, shown verbatim
+      - a per-operation user confirmation phrase typed by the user
+    examples:
+      - mkfs / wipefs / sgdisk / parted destructive commands
+      - delete partitions
+      - zpool create/destroy, mdadm --create on disks with data
+      - reinstall the OS
+      - remove data
+      - edit boot configuration
+      - rebuild RAID / ZFS
+
+confirmation_phrases:
+  level_3: "CONFIRM DESTRUCTIVE"
+
+# Commands that are always classified at least at the given level regardless
+# of the step's declared level.
+command_overrides:
+  - pattern: "\\bmkfs(\\.|\\s|$)"
+    min_level: 3
+  - pattern: "\\bwipefs\\b"
+    min_level: 3
+  - pattern: "\\bsgdisk\\b"
+    min_level: 3
+  - pattern: "\\bparted\\s+.*\\b(mklabel|rm)\\b"
+    min_level: 3
+  - pattern: "\\bdd\\s+.*\\bof=/dev/"
+    min_level: 3
+  - pattern: "\\bzpool\\s+(create|destroy)\\b"
+    min_level: 3
+  - pattern: "\\bmdadm\\s+--create\\b"
+    min_level: 3
+  - pattern: "\\bmdadm\\s+.*--zero-superblock\\b"
+    min_level: 3
+  - pattern: "\\bgrub-install\\b"
+    min_level: 3
+  - pattern: "\\bbootctl\\b"
+    min_level: 3
+  - pattern: "\\bsystemctl\\s+(stop|disable)\\b"
+    min_level: 2
+  - pattern: "\\bufw\\s+(allow|deny|enable)\\b"
+    min_level: 2
+  - pattern: "\\biptables\\b|\\bnft\\b"
+    min_level: 2
+  - pattern: "\\bnetplan\\s+apply\\b"
+    min_level: 2
+  - pattern: "\\bapt(-get)?\\s+(install|remove|purge)\\b"
+    min_level: 2
+  - pattern: "\\bdocker\\s+(rm|compose\\s+down)\\b"
+    min_level: 2
+  # Playbooks carry risk internally; the playbook name is the signal.
+  - pattern: "configure_storage\\.ya?ml"
+    min_level: 3
+  - pattern: "\\bprepare_system\\.ya?ml|\\binstall_docker\\.ya?ml|\\bconfigure_backup\\.ya?ml"
+    min_level: 2
+  - pattern: "\\bconfigure_network\\.ya?ml|\\bconfigure_backup\\.ya?ml"
+    min_level: 2
+
+# Paths the skill must never write to, even at Level 1, without an explicit
+# Level 2/3 approval for a named step.
+protected_paths:
+  - /boot
+  - /etc/fstab
+  - /etc/ssh
+  - /etc/netplan
+  - /etc/systemd
+  - /etc/passwd
+  - /etc/shadow
+  - /etc/sudoers
+  - ~/.ssh
+
+# Ports that must never be bound to a public interface by this skill.
+forbidden_public_ports:
+  - 22
+  - 445
+  - 139
+  - 2375
+  - 2376
+  - 5432
+  - 6379
+  - 9000
+  - 9443

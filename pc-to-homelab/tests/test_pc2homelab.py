@@ -1,0 +1,607 @@
+#!/usr/bin/env python3
+"""Test suite for Phase 1 (stdlib unittest; no external dependencies).
+
+Run:
+    python3 -m unittest discover -s tests -v
+    python3 tests/test_pc2homelab.py
+
+Coverage:
+  * tri-state evidence, never "missing means absent"
+  * simplyaml parse/dump round-trips and rejection of unsupported YAML
+  * assessment: no default Unraid, rejects are justified, PRD scenario
+  * storage safety: protected disks are never usable, boot disk never targeted
+  * planner: level 3 gates, preflight requirement, dependency cycles
+  * validation: understated risk, plan digest mismatch
+  * state: approval gates, destructive confirmation
+  * deploy: template rendering, port conflict detection
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from lib import deploy, simplyaml  # noqa: E402
+from lib import state as state_lib  # noqa: E402
+from lib.assessment import assess  # noqa: E402
+from lib.planner import build_plan, next_steps  # noqa: E402
+from lib.util import atomic_write_json, now_iso  # noqa: E402
+from lib.validation import classify_command, preflight as _unused_preflight, validate_plan  # noqa: E402
+
+
+def _preflight_with_stub(plan: dict, inventory: dict) -> dict:
+    """Run preflight against a fixed inventory instead of the live host."""
+    import lib.validation as validation
+    original = validation.detect_disks
+    validation.detect_disks = lambda: inventory  # type: ignore[assignment]
+    try:
+        return validation.preflight(plan)
+    finally:
+        validation.detect_disks = original  # type: ignore[assignment]
+
+
+def make_inventory(threads=16, ram=64, disk_count=2, size_gb=8000,
+                   boot_disk_has_data=True, smart_passed=True) -> dict:
+    disks = []
+    for index in range(disk_count):
+        disks.append({
+            "name": f"sd{chr(ord('b') + index)}",
+            "path": f"/dev/sd{chr(ord('b') + index)}",
+            "size_bytes": size_gb * 10 ** 9,
+            "model": "WD Red",
+            "serial": f"SN{index:04d}",
+            "transport": "sata",
+            "media_type": "hdd",
+            "data_risk": "safe_to_use",
+            "data_risk_reasons": [],
+            "boot_disk": False,
+            "mountpoints": [],
+            "partitions": [],
+            "smart": {"state": "detected", "health_passed": smart_passed},
+            "state": "detected",
+        })
+    disks.insert(0, {
+        "name": "sda",
+        "path": "/dev/sda",
+        "size_bytes": 500 * 10 ** 9,
+        "model": "Samsung SSD",
+        "serial": "BOOT0001",
+        "transport": "sata",
+        "media_type": "ssd",
+        "data_risk": "protected" if boot_disk_has_data else "safe_to_use",
+        "data_risk_reasons": ["hosts the running operating system"],
+        "boot_disk": True,
+        "mountpoints": ["/"],
+        "partitions": [],
+        "smart": {"state": "detected", "health_passed": True},
+        "state": "detected",
+    })
+    return {
+        "schema_version": "1.0",
+        "generated_at": now_iso(),
+        "host": {"hostname": "testhost", "platform": {"system": "Linux"}, "is_root": True},
+        "cpu": {"model": "Intel Core i7", "cores": threads // 2, "threads": threads},
+        "memory": {"total_gb": ram},
+        "board": {"model": "TestBoard"},
+        "gpu": [],
+        "usb": [],
+        "power": {"form_factor": "desktop_or_server"},
+        "disks": disks,
+        "boot_disks": ["sda"],
+        "mounts": [],
+        "network": {
+            "interfaces": [{"name": "eth0", "ipv4": "192.168.1.10", "operstate": "UP"}],
+            "wired_link_class": "2.5gbe",
+            "used_ports": [],
+        },
+        "os": {"pretty_name": "Ubuntu 24.04", "family": "debian-family", "profile_id": "ubuntu"},
+        "boot": {"firmware": "uefi", "secure_boot": {"state": "detected", "enabled": False}},
+        "docker": {"installed": True, "state": "detected"},
+        "states": {name: {"state": "detected", "source": "test"} for name in
+                   ("cpu", "memory", "board", "disks", "smart", "interfaces", "link_speed", "os", "boot")},
+        "probes": [],
+        "warnings": [],
+        "read_only": True,
+    }
+
+
+PRD_REQUIREMENTS = {
+    "photo_management": True,
+    "files_sharing": True,
+    "docker_apps": True,
+    "virtual_machines": False,
+    "remote_access": True,
+    "mcp_runtime": True,
+    "file_sync": False,
+    "monitoring": True,
+    "existing_data_must_be_preserved": True,
+    "budget_sensitive": False,
+    "admin_expertise": "comfortable",
+}
+
+
+class TestSimplyaml(unittest.TestCase):
+    def test_round_trip_nested(self):
+        payload = {
+            "name": "plan",
+            "steps": [
+                {"id": "a", "level": 0, "commands": ["x y"], "depends_on": []},
+                {"id": "b", "level": 3, "abort_if": "no", "depends_on": ["a"]},
+            ],
+            "flags": {"ok": True, "count": 2, "ratio": 0.5, "none": None},
+            "empty_list": [],
+            "empty_map": {},
+        }
+        text = simplyaml.dump(payload)
+        self.assertEqual(simplyaml.loads(text), payload)
+
+    def test_block_sequence_of_mappings(self):
+        text = """
+services:
+  - id: immich
+    priority: P0
+    needs: [postgresql, redis]
+  - id: redis
+    priority: optional
+    needs: []
+"""
+        data = simplyaml.loads(text)
+        self.assertEqual(data["services"][0]["needs"], ["postgresql", "redis"])
+        self.assertEqual(data["services"][1]["needs"], [])
+        self.assertEqual(data["services"][1]["priority"], "optional")
+
+    def test_comments_and_quotes(self):
+        text = """
+# leading comment
+key: "value with # hash"   # trailing
+url: https://example.com/a#frag
+nested:
+  a: 'single quoted'
+"""
+        data = simplyaml.loads(text)
+        self.assertEqual(data["key"], "value with # hash")
+        self.assertEqual(data["url"], "https://example.com/a#frag")
+        self.assertEqual(data["nested"]["a"], "single quoted")
+
+    def test_rejects_unsupported(self):
+        # Force the built-in parser so the error type is deterministic.
+        with self.assertRaises(simplyaml.YamlSubsetError):
+            simplyaml._parse("key:\n\t- tabs\n", source="<test>")
+
+    def test_real_configs_parse(self):
+        for name in ("os_profiles", "hardware_profiles", "storage_profiles",
+                     "services", "risk_levels", "requirements.example"):
+            path = ROOT / "configs" / f"{name}.yaml"
+            data = simplyaml.load(path)
+            self.assertIsInstance(data, dict, name)
+
+
+class TestAssessment(unittest.TestCase):
+    def test_prd_scenario_does_not_default_to_unraid(self):
+        result = assess(make_inventory(), PRD_REQUIREMENTS)
+        self.assertNotEqual(result["recommended"]["profile_id"], "unraid")
+        self.assertGreater(len(result["recommendations"]), 1)
+        self.assertTrue(result["recommended"]["reasons"])
+
+    def test_unraid_requires_two_data_disks(self):
+        result = assess(make_inventory(disk_count=1), PRD_REQUIREMENTS)
+        unraid = next(r for r in result["recommendations"] if r["profile_id"] == "unraid")
+        self.assertTrue(any("parity" in reason for reason in unraid["rejects"]))
+
+    def test_zfs_priority_can_select_truenas(self):
+        req = dict(PRD_REQUIREMENTS, photo_management=False, mcp_runtime=False,
+                   zfs_priority=True)
+        result = assess(make_inventory(disk_count=4), req)
+        self.assertEqual(result["recommended"]["profile_id"], "truenas-scale")
+
+    def test_low_ram_rejects_truenas(self):
+        result = assess(make_inventory(ram=8, disk_count=4), PRD_REQUIREMENTS)
+        truenas = next(r for r in result["recommendations"] if r["profile_id"] == "truenas-scale")
+        self.assertTrue(any("RAM" in reason for reason in truenas["rejects"]))
+
+    def test_storage_layout_for_two_disks(self):
+        result = assess(make_inventory(disk_count=2), PRD_REQUIREMENTS)
+        layout = result["storage_recommendation"]["layout"]
+        self.assertIn(layout, ("btrfs-raid1", "mdadm-raid1", "unraid-array"))
+        self.assertGreater(result["storage_recommendation"]["theoretical_capacity_bytes"], 0)
+
+    def test_no_data_disks_is_flagged(self):
+        result = assess(make_inventory(disk_count=0), PRD_REQUIREMENTS)
+        self.assertEqual(result["storage_recommendation"]["layout"], "none")
+        self.assertTrue(any(r["code"] == "no-data-disks" for r in result["compatibility_risks"]))
+
+    def test_smart_failure_is_critical_risk(self):
+        result = assess(make_inventory(smart_passed=False), PRD_REQUIREMENTS)
+        self.assertTrue(any(r["code"] == "smart-failing-disk" and r["severity"] == "critical"
+                            for r in result["compatibility_risks"]))
+
+    def test_unknown_sections_lower_confidence(self):
+        inventory = make_inventory()
+        inventory["states"]["disks"] = {"state": "unknown", "source": "test"}
+        inventory["states"]["cpu"] = {"state": "failed", "source": "test"}
+        inventory["states"]["memory"] = {"state": "unknown", "source": "test"}
+        result = assess(inventory, PRD_REQUIREMENTS)
+        self.assertIn(result["confidence"]["level"], ("medium", "low"))
+
+
+class TestPlanner(unittest.TestCase):
+    def test_plan_is_valid_and_has_no_ungated_destructive_steps(self):
+        plan = build_plan(make_inventory(), PRD_REQUIREMENTS, scope="all")
+        result = validate_plan(plan)
+        self.assertTrue(result["ok"], result["findings"])
+        for step in plan["steps"]:
+            if step["level"] == 3:
+                self.assertEqual(step["approval"], "separate-explicit-confirmation")
+                self.assertEqual(step["confirm_phrase"], "CONFIRM DESTRUCTIVE")
+                self.assertTrue(step["abort_if"])
+
+    def test_destructive_steps_require_preflight(self):
+        plan = build_plan(make_inventory(), PRD_REQUIREMENTS, scope="all")
+        storage = next(s for s in plan["steps"] if s["id"] == "configure-storage")
+        self.assertTrue(any("validate_system.py" in cmd for cmd in storage["commands"]))
+
+    def test_plan_digest_is_stable(self):
+        plan_a = build_plan(make_inventory(), PRD_REQUIREMENTS)
+        plan_b = build_plan(make_inventory(), PRD_REQUIREMENTS)
+        self.assertEqual(plan_a["plan_digest"], plan_b["plan_digest"])
+        plan_c = build_plan(make_inventory(ram=32), PRD_REQUIREMENTS)
+        self.assertNotEqual(plan_a["plan_digest"], plan_c["plan_digest"])
+
+    def test_understated_risk_is_rejected(self):
+        plan = build_plan(make_inventory(), PRD_REQUIREMENTS, scope="all")
+        for step in plan["steps"]:
+            if step["id"] == "configure-storage":
+                step["level"] = 1
+                step["approval"] = "show-changes"
+        result = validate_plan(plan)
+        self.assertFalse(result["ok"])
+        codes = {f["code"] for f in result["findings"]}
+        self.assertIn("understated-risk", codes)
+
+    def test_cycle_is_rejected(self):
+        plan = build_plan(make_inventory(), PRD_REQUIREMENTS, scope="all")
+        plan["steps"][0]["depends_on"] = [plan["steps"][1]["id"]]
+        plan["steps"][1]["depends_on"] = [plan["steps"][0]["id"]]
+        result = validate_plan(plan)
+        self.assertIn("dependency-cycle", {f["code"] for f in result["findings"]})
+
+    def test_missing_verify_is_rejected(self):
+        plan = build_plan(make_inventory(), PRD_REQUIREMENTS)
+        plan["steps"][0]["verify"] = None
+        result = validate_plan(plan)
+        self.assertIn("missing-verify", {f["code"] for f in result["findings"]})
+
+    def test_next_steps_respect_dependencies(self):
+        plan = build_plan(make_inventory(), PRD_REQUIREMENTS)
+        execution = {"steps": {}}
+        first = next_steps(plan, execution)
+        self.assertEqual([s["id"] for s in first], ["detect-hardware"])
+        execution["steps"]["detect-hardware"] = {"status": "done"}
+        following = {s["id"] for s in next_steps(plan, execution)}
+        self.assertIn("detect-disks", following)
+        self.assertNotIn("assess-system", following)
+
+
+class TestRiskClassification(unittest.TestCase):
+    def test_destructive_commands_are_level_3(self):
+        for command in (
+            "mkfs.ext4 /dev/sdb",
+            "wipefs -a /dev/sdb",
+            "sgdisk --zap-all /dev/sdb",
+            "dd if=/dev/zero of=/dev/sdb bs=1M",
+            "zpool create tank /dev/sdb",
+            "mdadm --create /dev/md0 --level=1 --raid-devices=2 /dev/sdb /dev/sdc",
+        ):
+            self.assertEqual(classify_command(command), 3, command)
+
+    def test_readonly_commands_are_level_0(self):
+        self.assertEqual(classify_command("lsblk --json"), 0)
+        self.assertEqual(classify_command("smartctl -H /dev/sda"), 0)
+
+
+class TestStateGates(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state_dir = Path(self.tmp.name)
+        self.plan = build_plan(make_inventory(), PRD_REQUIREMENTS, scope="all")
+        atomic_write_json(self.state_dir / "deployment_plan.yaml.json", self.plan)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_level2_requires_plan_approval(self):
+        with self.assertRaises(PermissionError):
+            state_lib.record_step(self.state_dir, "install-docker", "running",
+                                  self.plan["plan_digest"], level=2)
+
+    def test_level3_requires_own_approval_and_phrase(self):
+        state_lib.bind_plan(self.state_dir, self.plan)
+        state_lib.approve(self.state_dir, "plan", self.plan["plan_digest"])
+        with self.assertRaises(PermissionError):
+            state_lib.record_step(self.state_dir, "configure-storage", "running",
+                                  self.plan["plan_digest"], level=3,
+                                  confirmation="CONFIRM DESTRUCTIVE")
+        state_lib.approve(self.state_dir, "destructive:configure-storage",
+                          "targets-digest")
+        with self.assertRaises(PermissionError):
+            state_lib.record_step(self.state_dir, "configure-storage", "running",
+                                  self.plan["plan_digest"], level=3,
+                                  confirmation="yes")
+        entry = state_lib.record_step(self.state_dir, "configure-storage", "running",
+                                      self.plan["plan_digest"], level=3,
+                                      confirmation="CONFIRM DESTRUCTIVE")
+        self.assertEqual(entry["status"], "running")
+
+    def test_stale_plan_digest_is_rejected(self):
+        state_lib.bind_plan(self.state_dir, self.plan)
+        with self.assertRaises(PermissionError):
+            state_lib.record_step(self.state_dir, "detect-hardware", "done",
+                                  "different-digest")
+
+
+class TestPreflight(unittest.TestCase):
+    def test_no_targets_warns_but_does_not_pass_silently(self):
+        result = _preflight_with_stub(build_plan(make_inventory(), PRD_REQUIREMENTS),
+                                      make_inventory())
+        self.assertTrue(any(f["code"] == "no-explicit-targets" for f in result["findings"]))
+
+    def test_boot_disk_target_is_error(self):
+        plan = build_plan(make_inventory(), PRD_REQUIREMENTS)
+        plan["approved_disk_targets"] = [{"name": "sda", "serial": "BOOT0001"}]
+        result = _preflight_with_stub(plan, make_inventory())
+        codes = {f["code"] for f in result["findings"]}
+        self.assertIn("target-is-boot-disk", codes)
+        self.assertIn("target-has-data", codes)
+
+    def test_serial_mismatch_is_error(self):
+        plan = build_plan(make_inventory(), PRD_REQUIREMENTS)
+        plan["approved_disk_targets"] = [{"name": "sdb", "serial": "WRONG"}]
+        result = _preflight_with_stub(plan, make_inventory())
+        self.assertIn("serial-mismatch", {f["code"] for f in result["findings"]})
+
+    def test_clean_data_disk_passes(self):
+        plan = build_plan(make_inventory(), PRD_REQUIREMENTS)
+        plan["approved_disk_targets"] = [{"name": "sdb", "serial": "SN0000"}]
+        result = _preflight_with_stub(plan, make_inventory())
+        self.assertTrue(result["ok"], result["findings"])
+
+
+class TestDeploy(unittest.TestCase):
+    def test_template_renders_without_leftovers(self):
+        for service_id in ("immich", "postgresql", "redis", "portainer", "syncthing",
+                           "uptime-kuma", "tailscale", "mcp-services"):
+            with tempfile.TemporaryDirectory() as tmp:
+                prepared = deploy.prepare(service_id, Path(tmp),
+                                          stack_root=tmp + "/stacks",
+                                          data_root=tmp + "/data")
+                self.assertTrue(prepared["ok"], service_id)
+                rendered = prepared["rendered"]
+                # No unresolved ${VAR} placeholders remain.
+                self.assertNotRegex(rendered, r"\$\{[A-Za-z_]+\}")
+
+    def test_env_file_is_private(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prepared = deploy.prepare("immich", Path(tmp), stack_root=tmp + "/stacks",
+                                      data_root=tmp + "/data")
+            mode = Path(prepared["env_path"]).stat().st_mode & 0o777
+            self.assertEqual(mode, 0o600)
+
+    def test_immich_version_consistent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prepared = deploy.prepare("immich", Path(tmp), stack_root=tmp + "/s",
+                                      data_root=tmp + "/d")
+            self.assertEqual(prepared["rendered"].count("immich-server:${IMMICH_VERSION}"), 0)
+            self.assertEqual(prepared["rendered"].count("immich-server:v1.129.0"), 1)
+            self.assertEqual(prepared["rendered"].count("immich-machine-learning:v1.129.0"), 1)
+
+
+class TestSchemaFiles(unittest.TestCase):
+    def test_schemas_are_valid_json(self):
+        for name in ("inventory.schema.json", "deployment_plan.schema.json"):
+            path = ROOT / "references" / "schemas" / name
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertIsInstance(data, list)
+
+    def test_plan_matches_required_fields(self):
+        schema = json.loads(
+            (ROOT / "references" / "schemas" / "deployment_plan.schema.json").read_text()
+        )[0]
+        plan = build_plan(make_inventory(), PRD_REQUIREMENTS)
+        for field in schema["required"]:
+            self.assertIn(field, plan)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
+
+
+class TestStateTransitionGuards(unittest.TestCase):
+    def test_cannot_jump_level3_straight_to_done(self):
+        import tempfile as _tmp
+        from pathlib import Path as _Path
+        with _tmp.TemporaryDirectory() as tmp:
+            state_dir = _Path(tmp)
+            plan = build_plan(make_inventory(), PRD_REQUIREMENTS, scope="all")
+            state_lib.bind_plan(state_dir, plan)
+            state_lib.approve(state_dir, "plan", plan["plan_digest"])
+            with self.assertRaises(PermissionError):
+                state_lib.record_step(state_dir, "configure-storage", "done",
+                                      plan["plan_digest"], level=3)
+
+    def test_cannot_mark_level2_done_without_approval(self):
+        import tempfile as _tmp
+        from pathlib import Path as _Path
+        with _tmp.TemporaryDirectory() as tmp:
+            state_dir = _Path(tmp)
+            plan = build_plan(make_inventory(), PRD_REQUIREMENTS, scope="all")
+            state_lib.bind_plan(state_dir, plan)
+            with self.assertRaises(PermissionError):
+                state_lib.record_step(state_dir, "install-docker", "done",
+                                      plan["plan_digest"], level=2)
+
+
+class TestInstallGuide(unittest.TestCase):
+    def test_every_os_profile_has_a_guide(self):
+        profiles = simplyaml.load(ROOT / "configs" / "os_profiles.yaml")["profiles"]
+        guides = simplyaml.load(ROOT / "configs" / "os_install_steps.yaml")["profiles"]
+        for profile in profiles:
+            self.assertIn(profile["id"], guides, profile["id"])
+            self.assertTrue(guides[profile["id"]].get("steps"))
+
+    def test_guide_marks_device_placeholder(self):
+        import subprocess
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "os_install_guide.py"), "--os", "debian"],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertIn("device placeholder not resolved", result.stdout)
+
+
+def _detect_disks_from_fixture(fixture_name: str, mounts: list) -> dict:
+    import lib.probes.disks as disks_mod
+    import json as _json
+    tree = _json.loads((ROOT / "tests" / "fixtures" / fixture_name).read_text(encoding="utf-8"))
+
+    orig_read = disks_mod._read_lsblk
+    orig_mounts = disks_mod._mount_table
+    orig_smart = disks_mod._smart_status
+    orig_sig = disks_mod._signatures
+    disks_mod._read_lsblk = lambda: (tree, {"ok": True, "stdout": "", "stderr": "", "error": None}, None)
+    disks_mod._mount_table = lambda: mounts
+    disks_mod._smart_status = lambda path: {"state": "detected", "health_passed": True}
+    disks_mod._signatures = lambda path: {"state": "detected"}
+    try:
+        return disks_mod.detect_disks()
+    finally:
+        disks_mod._read_lsblk = orig_read
+        disks_mod._mount_table = orig_mounts
+        disks_mod._smart_status = orig_smart
+        disks_mod._signatures = orig_sig
+
+
+class TestDiskFixtures(unittest.TestCase):
+    def test_two_data_disks_with_boot_and_existing_data(self):
+        mounts = [{"device": "/dev/sda2", "mountpoint": "/", "fstype": "ext4", "options": "rw"}]
+        result = _detect_disks_from_fixture("lsblk_linux_two_data_disks.json", mounts)
+        disks = {d["name"]: d for d in result["disks"]}
+
+        self.assertEqual(len(disks), 4)
+        self.assertTrue(disks["sda"]["boot_disk"])
+        self.assertEqual(disks["sda"]["data_risk"], "protected")
+        self.assertEqual(disks["sdb"]["data_risk"], "safe_to_use")
+        # A partition with ext4 but no mount is still protected.
+        self.assertEqual(disks["sdc"]["data_risk"], "protected")
+        self.assertIn("ext4", " ".join(disks["sdc"]["data_risk_reasons"]))
+        # ZFS member at the disk level is protected.
+        self.assertEqual(disks["nvme0n1"]["data_risk"], "protected")
+        # Identity is complete for each.
+        self.assertEqual(disks["sdb"]["serial"], "WD-WCC7K4ABCDEF")
+        self.assertEqual(disks["sdb"]["identity_confidence"], "high")
+
+    def test_single_boot_nvme_is_marked_boot(self):
+        mounts = [{"device": "/dev/nvme0n1p2", "mountpoint": "/", "fstype": "ext4", "options": "rw"}]
+        result = _detect_disks_from_fixture("lsblk_linux_single_boot_nvme.json", mounts)
+        disk = result["disks"][0]
+        self.assertTrue(disk["boot_disk"])
+        self.assertEqual(disk["data_risk"], "protected")
+        self.assertIn("operating system", " ".join(disk["data_risk_reasons"]))
+
+    def test_usable_disk_never_includes_boot(self):
+        mounts = [{"device": "/dev/sda2", "mountpoint": "/", "fstype": "ext4", "options": "rw"}]
+        result = _detect_disks_from_fixture("lsblk_linux_two_data_disks.json", mounts)
+        inventory = make_inventory()
+        inventory["disks"] = result["disks"]
+        plan = build_plan(inventory, PRD_REQUIREMENTS, scope="all")
+        usable = [d for d in inventory["disks"]
+                  if not d["boot_disk"] and d["data_risk"] == "safe_to_use"]
+        self.assertEqual([d["name"] for d in usable], ["sdb"])
+        self.assertEqual(plan["storage_plan"]["disk_count"], 1)
+
+
+class TestSkillContract(unittest.TestCase):
+    def test_frontmatter_contract_for_workbuddy(self):
+        import re
+        text = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("---\n"))
+        front = re.match(r"^---\n(.*?)\n---", text, re.DOTALL).group(1)
+        self.assertIn("name: pc-to-homelab", front)
+        self.assertIn("description:", front)
+        self.assertIn("agent_created: true", front)
+
+    def test_every_referenced_path_exists(self):
+        import re
+        text = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+        # Backtick paths like scripts/x.py, configs/y.yaml, references/z.md
+        paths = set(re.findall(r"`((?:scripts|configs|references|playbooks|templates|tests)/[^`*\s]+)`", text))
+        for rel in sorted(paths):
+            if rel.endswith("/"):
+                continue
+            self.assertTrue((ROOT / rel).exists(), f"SKILL.md references missing path: {rel}")
+
+    def test_reference_docs_exist(self):
+        for name in ("architecture", "supported_os", "storage_safety",
+                     "network_security", "risk_and_approval", "troubleshooting",
+                     "state_schema"):
+            self.assertTrue((ROOT / "references" / f"{name}.md").exists(), name)
+
+    def test_safety_rules_present(self):
+        text = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+        for rule in ("绝不自动格式化硬盘", "CONFIRM DESTRUCTIVE", "serial", "RAID"):
+            self.assertIn(rule, text)
+
+    def test_service_catalog_templates_exist(self):
+        catalog = simplyaml.load(ROOT / "configs" / "services.yaml")
+        for service in catalog["services"]:
+            self.assertTrue((ROOT / service["compose_template"]).exists(),
+                            service["compose_template"])
+
+
+class TestManageStateCLI(unittest.TestCase):
+    """Regression: argparse subcommand dest must not collide with --command."""
+
+    def test_subcommands_are_dispatched(self):
+        import io
+        import contextlib
+        import argparse
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import manage_state
+
+        captured = {}
+        original = argparse.ArgumentParser.parse_args
+
+        def patched(self, argv=None, ns=None):
+            parsed = original(self, argv, ns)
+            captured["subcommand"] = getattr(parsed, "subcommand", "<missing>")
+            return parsed
+
+        argparse.ArgumentParser.parse_args = patched
+        try:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                manage_state.main(["--state-dir", str(ROOT / "state"), "status"])
+        finally:
+            argparse.ArgumentParser.parse_args = original
+        self.assertEqual(captured.get("subcommand"), "status")
+
+    def test_step_command_value_is_preserved(self):
+        import tempfile as _tmp
+        import subprocess
+        with _tmp.TemporaryDirectory() as tmp:
+            plan = build_plan(make_inventory(), PRD_REQUIREMENTS)
+            atomic_write_json(Path(tmp) / "_plan.json", plan)
+            (Path(tmp) / "deployment_plan.yaml").write_text(simplyaml.dump(plan))
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "manage_state.py"),
+                 "--state-dir", tmp, "step", "--id", "detect-hardware",
+                 "--status", "done", "--command", "lsblk --json"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(payload["step"]["command"], "lsblk --json")

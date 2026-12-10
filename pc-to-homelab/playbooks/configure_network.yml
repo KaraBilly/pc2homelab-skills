@@ -1,0 +1,102 @@
+---
+# Configure SMB shares and a household user.
+#
+# Risk level: 2 (user creation, service config). No anonymous write.
+# Data is never deleted. Share definitions are additive and idempotent.
+#
+# Prerequisites: storage already mounted under /srv/homelab.
+#
+# Usage:
+#   ansible-playbook -i inventory playbooks/configure_network.yml --check --diff
+#   ansible-playbook -i inventory playbooks/configure_network.yml -e confirm_changes=true
+
+- name: Configure SMB shares
+  hosts: homelab
+  become: true
+  gather_facts: false
+  vars:
+    homelab_root: /srv/homelab
+    smb_user: homelabshare
+    shares:
+      - name: photos
+        path: "{{ homelab_root }}/photos"
+        comment: Family photos
+      - name: documents
+        path: "{{ homelab_root }}/documents"
+        comment: Documents
+      - name: shared
+        path: "{{ homelab_root }}/apps"
+        comment: Shared area
+  tasks:
+    - name: Require confirmation
+      ansible.builtin.assert:
+        that:
+          - confirm_changes | default(false) | bool
+        fail_msg: "Re-run with -e confirm_changes=true after plan approval."
+        quiet: true
+
+    - name: Install Samba
+      ansible.builtin.apt:
+        name: [samba, samba-common-bin]
+        state: present
+        update_cache: true
+
+    - name: Create the share user (no shell, no sudo)
+      ansible.builtin.user:
+        name: "{{ smb_user }}"
+        shell: /usr/sbin/nologin
+        create_home: false
+        system: true
+        state: present
+
+    - name: Set the Samba password from a supplied secret
+      ansible.builtin.shell: |
+        set -o pipefail
+        printf '%s\n%s\n' "{{ smb_password }}" "{{ smb_password }}" | smbpasswd -s -a {{ smb_user }}
+      args:
+        executable: /bin/bash
+      when: smb_password is defined
+      no_log: true
+      changed_when: true
+
+    - name: Write the share configuration
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../templates/smb/homelab-shares.conf.j2"
+        dest: /etc/samba/homelab-shares.conf
+        owner: root
+        group: root
+        mode: "0644"
+      vars:
+        share_list: "{{ shares }}"
+        share_user: "{{ smb_user }}"
+      notify: reload samba
+
+    - name: Include the share configuration from smb.conf
+      ansible.builtin.lineinfile:
+        path: /etc/samba/smb.conf
+        line: "include = /etc/samba/homelab-shares.conf"
+        state: present
+        create: false
+      notify: reload samba
+
+    - name: Ensure Samba is running
+      ansible.builtin.systemd:
+        name: smbd
+        enabled: true
+        state: started
+
+    - name: Verify the share list from the host
+      ansible.builtin.command: smbclient -L localhost -N
+      register: smb_list
+      changed_when: false
+      failed_when: false
+
+    - name: Report
+      ansible.builtin.debug:
+        msg: "{{ smb_list.stdout_lines | default([]) }}"
+
+  handlers:
+    - name: reload samba
+      ansible.builtin.systemd:
+        name: smbd
+        state: reloaded

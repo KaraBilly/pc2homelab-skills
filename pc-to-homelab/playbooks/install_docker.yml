@@ -1,0 +1,116 @@
+---
+# Install Docker Engine and the Compose plugin from Docker's official apt repo.
+#
+# Risk level: 2. Ubuntu's snap-packaged Docker is explicitly avoided.
+# Usage:
+#   ansible-playbook -i inventory playbooks/install_docker.yml --check --diff
+#   ansible-playbook -i inventory playbooks/install_docker.yml
+#
+# Requires -e confirm_package_changes=true.
+
+- name: Install Docker Engine and Compose
+  hosts: homelab
+  become: true
+  gather_facts: true
+  vars:
+    docker_packages:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-buildx-plugin
+      - docker-compose-plugin
+  tasks:
+    - name: Require confirmation for package changes
+      ansible.builtin.assert:
+        that:
+          - confirm_package_changes | default(false) | bool
+        fail_msg: "Re-run with -e confirm_package_changes=true after plan approval."
+        quiet: true
+
+    - name: Assert OS family
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['os_family'] in ['Debian', 'Ubuntu']
+        fail_msg: "Only Debian/Ubuntu are supported by this playbook."
+        quiet: true
+
+    - name: Detect a snap-provided Docker (unsupported)
+      ansible.builtin.command: "snap list docker"
+      register: docker_snap
+      changed_when: false
+      failed_when: false
+
+    - name: Warn about snap Docker
+      ansible.builtin.debug:
+        msg: >-
+          snap docker is installed. Remove it (snap remove docker) before installing
+          from the apt repository; mixing the two breaks socket and plugin paths.
+      when: docker_snap.rc == 0
+
+    - name: Fail if snap Docker is present
+      ansible.builtin.fail:
+        msg: "Remove snap docker first: sudo snap remove docker"
+      when: docker_snap.rc == 0
+
+    - name: Ensure keyring directory
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
+
+    - name: Fetch Docker's GPG key
+      ansible.builtin.get_url:
+        url: https://download.docker.com/linux/{{ ansible_facts['distribution'] | lower }}/gpg
+        dest: /etc/apt/keyrings/docker.asc
+        mode: "0644"
+
+    - name: Add Docker's apt repository
+      ansible.builtin.apt_repository:
+        repo: >-
+          deb [arch={{ ansible_facts['architecture'] | replace('x86_64','amd64') | replace('aarch64','arm64') }}
+          signed-by=/etc/apt/keyrings/docker.asc]
+          https://download.docker.com/linux/{{ ansible_facts['distribution'] | lower }}
+          {{ ansible_facts['distribution_release'] }} stable
+        filename: docker
+        state: present
+
+    - name: Install Docker packages
+      ansible.builtin.apt:
+        name: "{{ docker_packages }}"
+        state: present
+        update_cache: true
+
+    - name: Configure the Docker daemon (log rotation, no public API)
+      ansible.builtin.copy:
+        dest: /etc/docker/daemon.json
+        content: |
+          {
+            "log-driver": "json-file",
+            "log-opts": { "max-size": "10m", "max-file": "3" },
+            "live-restore": true
+          }
+        owner: root
+        group: root
+        mode: "0644"
+      notify: restart docker
+
+    - name: Ensure Docker is enabled and running
+      ansible.builtin.systemd:
+        name: docker
+        enabled: true
+        state: started
+
+    - name: Verify the Compose plugin
+      ansible.builtin.command: docker compose version
+      register: compose_version
+      changed_when: false
+
+    - name: Report versions
+      ansible.builtin.debug:
+        msg: "{{ compose_version.stdout }}"
+
+  handlers:
+    - name: restart docker
+      ansible.builtin.systemd:
+        name: docker
+        state: restarted

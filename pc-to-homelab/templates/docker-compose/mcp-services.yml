@@ -1,0 +1,28 @@
+# MCP services skeleton (PRD section 8: optional, not required for Phase 1).
+#
+# Replace the placeholder with a real MCP server image and command. Keep each
+# server on the internal network and expose only over Tailscale if remote
+# access is required. Do not publish MCP ports to 0.0.0.0.
+
+services:
+  mcp-placeholder:
+    container_name: mcp_placeholder
+    image: ${MCP_IMAGE:-docker.io/library/alpine:3.20}
+    restart: ${RESTART_POLICY:-unless-stopped}
+    command: ["sleep", "infinity"]
+    env_file:
+      - mcp.env
+    volumes:
+      - ${MCP_DATA}:/data
+    networks:
+      - homelab
+    healthcheck:
+      test: ["CMD", "true"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+
+networks:
+  homelab:
+    external: true
+    name: homelab

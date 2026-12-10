@@ -1,0 +1,134 @@
+---
+# Configure storage: filesystem + mount for data disks.
+#
+# Risk level: 3 (DESTRUCTIVE). This playbook refuses to run unless:
+#   * every target is named explicitly with device path AND serial
+#   * the device is unmounted and has no filesystem signature
+#   * the serial read from the device matches the approved serial
+#   * the confirmation variable equals the required phrase
+#
+# The playbook never runs `mkfs` on a device with a signature. It does not
+# create RAID/ZFS pools; those need a plan-specific playbook generated from
+# the storage plan. See references/storage_safety.md.
+#
+# Usage (after user confirmation):
+#   ansible-playbook -i inventory playbooks/configure_storage.yml \
+#     -e '{"storage_targets":[{"device":"/dev/sdb","serial":"ABC123","mountpoint":"/srv/homelab","fstype":"ext4"}],"destructive_confirmation":"CONFIRM DESTRUCTIVE"}'
+
+- name: Configure HomeLab data storage (destructive, gated)
+  hosts: homelab
+  become: true
+  gather_facts: false
+  vars:
+    destructive_confirmation: ""
+    required_phrase: "CONFIRM DESTRUCTIVE"
+  tasks:
+    - name: Require the confirmation phrase
+      ansible.builtin.assert:
+        that:
+          - destructive_confirmation == required_phrase
+        fail_msg: >-
+          Refusing to run: pass -e destructive_confirmation="CONFIRM DESTRUCTIVE"
+          only after the user has approved this exact target list.
+        quiet: true
+
+    - name: Require an explicit target list
+      ansible.builtin.assert:
+        that:
+          - storage_targets is defined
+          - storage_targets | length > 0
+        fail_msg: "No storage_targets provided. Refusing to guess which disks to format."
+        quiet: true
+
+    - name: Ensure required tools exist
+      ansible.builtin.command: "command -v {{ item }}"
+      loop: [blkid, lsblk, mkfs.ext4]
+      changed_when: false
+
+    - name: Read lsblk identity for each target
+      ansible.builtin.command:
+        cmd: "lsblk --json --bytes -o NAME,PATH,SERIAL,SIZE,FSTYPE,TYPE,MOUNTPOINTS {{ item.device }}"
+      loop: "{{ storage_targets }}"
+      loop_control:
+        label: "{{ item.device }}"
+      register: target_info
+      changed_when: false
+      failed_when: false
+
+    - name: Refuse targets that are not plain, signature-free disks
+      ansible.builtin.assert:
+        that:
+          - item.stdout | length > 0
+          - (item.stdout | from_json).blockdevices | length == 1
+          - ((item.stdout | from_json).blockdevices[0].type == 'disk')
+          - ((item.stdout | from_json).blockdevices[0].children | default([])) | length == 0
+          - ((item.stdout | from_json).blockdevices[0].fstype | default('') == '')
+          - ((item.stdout | from_json).blockdevices[0].mountpoints | default([])) | length == 0
+        fail_msg: >-
+          {{ item.item.device }} is not a clean unused disk. Refusing to format.
+          Inspect it manually and remove it from storage_targets.
+      loop: "{{ target_info.results }}"
+      loop_control:
+        label: "{{ item.item.device }}"
+
+    - name: Verify serial numbers match the approved list
+      ansible.builtin.assert:
+        that:
+          - (item.stdout | from_json).blockdevices[0].serial | default('') == item.item.serial
+        fail_msg: >-
+          Serial mismatch for {{ item.item.device }}: expected {{ item.item.serial }},
+          found {{ (item.stdout | from_json).blockdevices[0].serial | default('') }}.
+          Aborting before any write.
+      loop: "{{ target_info.results }}"
+      loop_control:
+        label: "{{ item.item.device }}"
+
+    - name: Create filesystems
+      community.general.filesystem:
+        fstype: "{{ item.fstype | default('ext4') }}"
+        dev: "{{ item.device }}"
+        force: false
+        opts: "-L {{ item.label | default('homelab-data') }}"
+      loop: "{{ storage_targets }}"
+      loop_control:
+        label: "{{ item.device }} ({{ item.serial }})"
+
+    - name: Read the new UUIDs
+      ansible.builtin.command:
+        cmd: "blkid -s UUID -o value {{ item.device }}"
+      loop: "{{ storage_targets }}"
+      loop_control:
+        label: "{{ item.device }}"
+      register: uuids
+      changed_when: false
+
+    - name: Mount the data filesystems persistently
+      ansible.posix.mount:
+        path: "{{ item.item.mountpoint }}"
+        src: "UUID={{ item.stdout | trim }}"
+        fstype: "{{ item.item.fstype | default('ext4') }}"
+        opts: "defaults,noatime"
+        state: mounted
+      loop: "{{ uuids.results }}"
+      loop_control:
+        label: "{{ item.item.mountpoint }}"
+
+    - name: Record the storage map
+      ansible.builtin.copy:
+        dest: "{{ homelab_root }}/.p2h-state/storage_map.json"
+        content: "{{ {'schema_version':'1.0','mounts': mount_records} | to_nice_json }}\n"
+        mode: "0640"
+      vars:
+        mount_records: >-
+          {%- set records = [] -%}
+          {%- for result in uuids.results -%}
+          {%-   set target = result.item -%}
+          {%-   set _ = records.append({
+                  'disk': target.device,
+                  'serial': target.serial,
+                  'mountpoint': target.mountpoint,
+                  'fstype': target.fstype | default('ext4'),
+                  'uuid': result.stdout | default('') | trim,
+                }) -%}
+          {%- endfor -%}
+          {{ records }}

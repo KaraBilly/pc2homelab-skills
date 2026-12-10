@@ -1,0 +1,129 @@
+---
+# Prepare a Debian/Ubuntu host to act as a HomeLab base.
+#
+# Risk level: 2 (installs packages, creates directories, creates a service
+# user). Run with --check first. Idempotent.
+#
+# Prerequisites:
+#   * ansible-core >= 2.15 on the control machine
+#   * SSH access to the target with sudo
+#   * inventory.ini with `homelab ansible_host=... ansible_user=...`
+#
+# Usage:
+#   ansible-playbook -i inventory playbooks/prepare_system.yml --check --diff
+#   ansible-playbook -i inventory playbooks/prepare_system.yml
+
+- name: Prepare the HomeLab host
+  hosts: homelab
+  become: true
+  gather_facts: true
+  vars:
+    homelab_root: /srv/homelab
+    homelab_stack_root: /opt/homelab/stacks
+    homelab_user: homelab
+    homelab_uid: 1000
+  tasks:
+    - name: Assert supported OS family
+      ansible.builtin.assert:
+        that:
+          - ansible_facts['os_family'] in ['Debian', 'Ubuntu']
+        fail_msg: "This playbook supports Debian/Ubuntu only. See references/supported_os.md."
+        quiet: true
+
+    - name: Require an explicit confirmation variable for package changes
+      ansible.builtin.assert:
+        that:
+          - confirm_package_changes | default(false) | bool
+        fail_msg: >-
+          Package installation is Level 2. Re-run with
+          -e confirm_package_changes=true after the user has approved the plan.
+
+    - name: Update apt cache
+      ansible.builtin.apt:
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Install base packages
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - curl
+          - gnupg
+          - lsb-release
+          - smartmontools
+          - nvme-cli
+          - hdparm
+          - lm-sensors
+          - ethtool
+          - rsync
+          - restic
+          - chrony
+          - unattended-upgrades
+        state: present
+
+    - name: Create the service group
+      ansible.builtin.group:
+        name: "{{ homelab_user }}"
+        gid: "{{ homelab_uid }}"
+        state: present
+
+    - name: Create the service user
+      ansible.builtin.user:
+        name: "{{ homelab_user }}"
+        uid: "{{ homelab_uid }}"
+        group: "{{ homelab_user }}"
+        shell: /usr/sbin/nologin
+        system: false
+        create_home: false
+        state: present
+
+    - name: Create the data tree
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ homelab_user }}"
+        group: "{{ homelab_user }}"
+        mode: "0750"
+      loop:
+        - "{{ homelab_root }}"
+        - "{{ homelab_root }}/photos"
+        - "{{ homelab_root }}/documents"
+        - "{{ homelab_root }}/videos"
+        - "{{ homelab_root }}/backups"
+        - "{{ homelab_root }}/sync"
+        - "{{ homelab_root }}/apps"
+        - "{{ homelab_root }}/logs"
+        - "{{ homelab_stack_root }}"
+
+    - name: Ensure the plan state directory exists on the host
+      ansible.builtin.file:
+        path: "{{ homelab_root }}/.p2h-state"
+        state: directory
+        owner: "{{ homelab_user }}"
+        group: "{{ homelab_user }}"
+        mode: "0750"
+
+    - name: Configure timezone
+      ansible.builtin.timezone:
+        name: "{{ homelab_timezone | default('Etc/UTC') }}"
+
+    - name: Enable unattended security upgrades
+      ansible.builtin.copy:
+        dest: /etc/apt/apt.conf.d/20auto-upgrades
+        content: |
+          APT::Periodic::Update-Package-Lists "1";
+          APT::Periodic::Unattended-Upgrade "1";
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Verify the data root is writable by the service user
+      ansible.builtin.command:
+        cmd: "sudo -u {{ homelab_user }} test -w {{ homelab_root }}"
+      changed_when: false
+      failed_when: false
+      register: writable_check
+
+    - name: Report writability
+      ansible.builtin.debug:
+        msg: "{{ homelab_root }} is {{ 'writable' if writable_check.rc == 0 else 'NOT writable' }}"

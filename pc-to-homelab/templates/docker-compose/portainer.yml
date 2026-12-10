@@ -1,0 +1,20 @@
+# Portainer CE. 9443 is LAN-only by default.
+# Mounting the Docker socket grants root-equivalent control. Tell the user.
+
+services:
+  portainer:
+    container_name: portainer
+    image: docker.io/portainer/portainer-ce:${PORTAINER_VERSION:-2.21.4}
+    restart: ${RESTART_POLICY:-unless-stopped}
+    command: ["--http-disabled"]
+    ports:
+      - "${PORTAINER_BIND_IP:-127.0.0.1}:${PORTAINER_PORT:-9443}:9443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - ${PORTAINER_DATA}:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- --no-check-certificate https://127.0.0.1:9443/api/system/status || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s

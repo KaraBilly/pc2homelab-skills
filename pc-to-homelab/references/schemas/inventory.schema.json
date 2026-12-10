@@ -1,0 +1,210 @@
+[
+  {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://pc-to-homelab.local/schemas/inventory.schema.json",
+    "title": "PC-to-Homelab hardware inventory",
+    "description": "Read-only hardware/OS/network inventory. Every section carries a tri-state evidence record so missing data is never treated as absent hardware.",
+    "type": "object",
+    "required": ["schema_version", "generated_at", "host", "cpu", "memory", "disks", "network", "os", "states", "read_only"],
+    "additionalProperties": true,
+    "properties": {
+      "schema_version": {"const": "1.0"},
+      "skill": {"type": "string"},
+      "skill_version": {"type": "string"},
+      "generated_at": {"type": "string", "format": "date-time"},
+      "read_only": {"const": true},
+      "mutation_performed": {"const": false},
+      "host": {
+        "type": "object",
+        "required": ["hostname", "platform", "is_root"],
+        "properties": {
+          "hostname": {"type": "string"},
+          "is_root": {"type": "boolean"},
+          "python": {"type": "string"},
+          "platform": {
+            "type": "object",
+            "properties": {
+              "system": {"type": "string"},
+              "release": {"type": "string"},
+              "machine": {"type": "string"},
+              "kernel": {"type": "string"}
+            }
+          }
+        }
+      },
+      "cpu": {
+        "type": "object",
+        "properties": {
+          "model": {"type": ["string", "null"]},
+          "vendor": {"type": ["string", "null"]},
+          "architecture": {"type": ["string", "null"]},
+          "cores": {"type": ["integer", "null"]},
+          "threads": {"type": ["integer", "null"]},
+          "max_mhz": {"type": ["number", "null"]},
+          "cache_kb": {"type": ["integer", "null"]},
+          "virtualization": {"type": ["string", "null"]},
+          "hyperthreading": {"type": ["boolean", "null"]}
+        }
+      },
+      "memory": {
+        "type": "object",
+        "properties": {
+          "total_gb": {"type": ["number", "null"]},
+          "total_bytes": {"type": ["integer", "null"]},
+          "type": {"type": ["string", "null"]},
+          "speed_mt_s": {"type": ["integer", "null"]},
+          "slots_total": {"type": ["integer", "null"]},
+          "slots_used": {"type": ["integer", "null"]},
+          "ecc": {"type": ["boolean", "null"]},
+          "modules": {"type": "array", "items": {"type": "object"}}
+        }
+      },
+      "board": {
+        "type": "object",
+        "properties": {
+          "vendor": {"type": ["string", "null"]},
+          "model": {"type": ["string", "null"]},
+          "bios_version": {"type": ["string", "null"]},
+          "bios_date": {"type": ["string", "null"]}
+        }
+      },
+      "gpu": {"type": "array", "items": {"type": "object"}},
+      "usb": {"type": "array", "items": {"type": "object"}},
+      "power": {
+        "type": "object",
+        "properties": {
+          "form_factor": {"enum": ["desktop_or_server", "laptop", null]},
+          "battery_present": {"type": "boolean"},
+          "rapl_available": {"type": "boolean"},
+          "sensors_available": {"type": "boolean"}
+        }
+      },
+      "disks": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["name", "path", "size_bytes", "data_risk", "state"],
+          "properties": {
+            "name": {"type": "string"},
+            "path": {"type": "string"},
+            "size_bytes": {"type": "integer", "minimum": 0},
+            "model": {"type": ["string", "null"]},
+            "serial": {"type": ["string", "null"]},
+            "transport": {"type": ["string", "null"]},
+            "media_type": {"enum": ["hdd", "ssd", "unknown"]},
+            "logical_sector_size": {"type": ["integer", "null"]},
+            "physical_sector_size": {"type": ["integer", "null"]},
+            "wwn": {"type": ["string", "null"]},
+            "read_only": {"type": "boolean"},
+            "fstype": {"type": ["string", "null"]},
+            "partitions": {"type": "array", "items": {"type": "object"}},
+            "mountpoints": {"type": "array", "items": {"type": "string"}},
+            "data_risk": {"enum": ["safe_to_use", "protected", "unknown"]},
+            "data_risk_reasons": {"type": "array", "items": {"type": "string"}},
+            "boot_disk": {"type": "boolean"},
+            "identity_confidence": {"enum": ["high", "medium", "low"]},
+            "smart": {
+              "type": "object",
+              "required": ["state"],
+              "properties": {
+                "state": {"enum": ["detected", "unknown", "failed", "unavailable", "permission", "not_applicable"]},
+                "health_passed": {"type": ["boolean", "null"]},
+                "temperature_c": {"type": ["integer", "null"]},
+                "power_on_hours": {"type": ["integer", "null"]},
+                "rotation_rate": {"type": ["integer", "null"]},
+                "error": {"type": ["string", "null"]}
+              }
+            }
+          }
+        }
+      },
+      "boot_disks": {"type": "array", "items": {"type": "string"}},
+      "mounts": {"type": "array", "items": {"type": "object"}},
+      "disk_controllers": {"type": "array", "items": {"type": "object"}},
+      "network": {
+        "type": "object",
+        "properties": {
+          "interfaces": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {"type": "string"},
+                "mac": {"type": ["string", "null"]},
+                "operstate": {"type": ["string", "null"]},
+                "ipv4": {"type": ["string", "null"]},
+                "dhcp": {"type": "boolean"},
+                "link_speed_mbps": {"type": ["integer", "null"]},
+                "driver": {"type": ["string", "null"]},
+                "virtual": {"type": "boolean"},
+                "state": {"type": "string"}
+              }
+            }
+          },
+          "gateway": {"type": ["string", "null"]},
+          "dns": {"type": "object"},
+          "wired_link_class": {"enum": ["10gbe", "2.5gbe", "1gbe", "sub-1gbe", "unknown"]},
+          "wired_max_mbps": {"type": ["integer", "null"]},
+          "used_ports": {"type": "array", "items": {"type": "integer"}}
+        }
+      },
+      "os": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string"},
+          "family": {"type": "string"},
+          "profile_id": {"type": "string"},
+          "pretty_name": {"type": ["string", "null"]},
+          "kernel": {"type": ["string", "null"]},
+          "architecture": {"type": ["string", "null"]},
+          "in_container": {"type": "boolean"},
+          "state": {"type": "string"}
+        }
+      },
+      "boot": {
+        "type": "object",
+        "properties": {
+          "firmware": {"enum": ["bios", "uefi", "efi"]},
+          "secure_boot": {"type": "object"}
+        }
+      },
+      "docker": {
+        "type": "object",
+        "properties": {
+          "installed": {"type": "boolean"},
+          "client_version": {"type": ["string", "null"]},
+          "server_version": {"type": ["string", "null"]},
+          "compose_version": {"type": ["string", "null"]},
+          "state": {"type": "string"}
+        }
+      },
+      "states": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "required": ["state", "source"],
+          "properties": {
+            "state": {"enum": ["detected", "unknown", "failed", "unavailable", "permission", "not_applicable"]},
+            "source": {"type": "string"},
+            "error": {"type": ["string", "null"]},
+            "detail": {"type": ["string", "null"]}
+          }
+        }
+      },
+      "probes": {"type": "array", "items": {"type": "object"}},
+      "warnings": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["code", "severity", "message"],
+          "properties": {
+            "code": {"type": "string"},
+            "severity": {"enum": ["info", "warning", "error", "critical"]},
+            "message": {"type": "string"},
+            "remediation": {"type": ["string", "null"]}
+          }
+        }
+      }
+    }
+  }
+]

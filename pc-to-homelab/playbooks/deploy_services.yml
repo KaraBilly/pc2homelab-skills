@@ -1,0 +1,77 @@
+---
+# Deploy application stacks via scripts/deploy_service.py.
+#
+# Risk level: 1 (stateless containers with persistent volumes under /srv).
+# Each stack is rendered and validated separately so one failure does not
+# affect other applications.
+#
+# Usage:
+#   ansible-playbook -i inventory playbooks/deploy_services.yml \
+#     -e '{"services":["postgresql","immich"]}' --check
+#   ansible-playbook -i inventory playbooks/deploy_services.yml \
+#     -e '{"services":["postgresql","immich"]}'
+
+- name: Deploy HomeLab application stacks
+  hosts: homelab
+  become: true
+  gather_facts: false
+  vars:
+    services: []
+    homelab_stack_root: /opt/homelab/stacks
+    homelab_data_root: /srv/homelab
+    skill_dir: "{{ playbook_dir }}/.."
+  tasks:
+    - name: Require the plan to be approved
+      ansible.builtin.assert:
+        that:
+          - plan_approved | default(false) | bool
+        fail_msg: "Pass -e plan_approved=true only after the user approved the plan digest."
+        quiet: true
+
+    - name: Require a non-empty service list
+      ansible.builtin.assert:
+        that:
+          - services | length > 0
+        fail_msg: "Pass -e '{\"services\":[...]}'."
+        quiet: true
+
+    - name: Render and check each stack before starting anything
+      ansible.builtin.command:
+        cmd: >-
+          python3 {{ skill_dir }}/scripts/deploy_service.py
+          --service {{ item }}
+          --dry-run
+          --stack-root {{ homelab_stack_root }}
+          --data-root {{ homelab_data_root }}
+      loop: "{{ services }}"
+      loop_control:
+        label: "{{ item }}"
+      register: dry_runs
+      changed_when: false
+
+    - name: Show render results
+      ansible.builtin.debug:
+        msg: "{{ item.stdout }}"
+      loop: "{{ dry_runs.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Deploy in dependency order
+      ansible.builtin.command:
+        cmd: >-
+          python3 {{ skill_dir }}/scripts/deploy_service.py
+          --service {{ item }}
+          --approved
+          --stack-root {{ homelab_stack_root }}
+          --data-root {{ homelab_data_root }}
+      loop: "{{ services }}"
+      loop_control:
+        label: "{{ item }}"
+      register: deploys
+
+    - name: Summarize
+      ansible.builtin.debug:
+        msg: "{{ item.item }}: {{ (item.stdout | from_json).ok }}"
+      loop: "{{ deploys.results }}"
+      loop_control:
+        label: "{{ item.item }}"
