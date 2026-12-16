@@ -9,11 +9,19 @@ on:
 jobs:
   unit:
     name: unit tests (python ${{ matrix.python }})
-    runs-on: ubuntu-latest
+    # 3.9 is the floor the skill claims to support. `ubuntu-latest` has moved
+    # past the point where it publishes 3.9 builds, so pin that entry to 24.04.
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.9", "3.12", "3.13"]
+        include:
+          - python: "3.9"
+            os: ubuntu-24.04
+          - python: "3.12"
+            os: ubuntu-latest
+          - python: "3.13"
+            os: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

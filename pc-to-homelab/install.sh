@@ -109,6 +109,8 @@ verify_install() {
   [ -f "$dest/scripts/collect_system_info.py" ] || { echo "  missing scripts"; ok=1; }
   [ -f "$dest/configs/services.yaml" ] || { echo "  missing configs"; ok=1; }
   [ -f "$dest/references/storage_safety.md" ] || { echo "  missing references"; ok=1; }
+  [ -f "$dest/requirements.yml" ] || { echo "  missing ansible collection requirements"; ok=1; }
+  [ -f "$dest/scripts/confirm_targets.py" ] || { echo "  missing confirm_targets"; ok=1; }
   if [ -f "$dest/SKILL.md" ]; then
     head -1 "$dest/SKILL.md" | grep -q -- '^---$' || { echo "  frontmatter not at top"; ok=1; }
     grep -q "^name: $SKILL_NAME\$" "$dest/SKILL.md" || { echo "  frontmatter name mismatch"; ok=1; }
@@ -129,7 +131,7 @@ copy_tree() {
   mkdir -p "$dest"
   # Copy skill content only; never runtime state or caches.
   ( cd "$SRC_DIR" && tar -cf - \
-      SKILL.md README.md install.sh \
+      SKILL.md README.md install.sh requirements.yml \
       scripts configs references playbooks templates tests ) | ( cd "$dest" && tar -xf - )
   rm -rf "$dest/state"
   mkdir -p "$dest/state"
