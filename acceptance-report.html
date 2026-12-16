@@ -1,0 +1,601 @@
+<title>PC-to-Homelab 验收报告</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="claude:search" content="PC-to-Homelab 技能项目的验收报告。审查对象为一套把闲置 PC 改造成家庭 NAS 的 Agent Skill，包含只读硬件检测、系统选型、存储规划、Ansible 剧本与 Docker 应用模板。报告给出测试证据、逐项验收结论、缺陷清单与修复优先级，并说明 Phase 1 可用而 Phase 2/3 尚不可投产的边界。关键词：验收报告、代码审查、Homelab、Ansible、Docker Compose、安全门禁。">
+<style>
+  :root {
+    --bg: #fbfaf8;
+    --surface: #ffffff;
+    --surface-2: #f3f1ec;
+    --fg: #1d1c1a;
+    --fg-muted: #5c5952;
+    --fg-faint: #8a857b;
+    --rule: #e2ded5;
+    --rule-strong: #cfc9bc;
+    --accent: #1f5f57;
+    --accent-soft: #e4efec;
+    --critical: #a8341f;
+    --critical-soft: #fbeae5;
+    --warn: #8a6114;
+    --warn-soft: #f8efdc;
+    --good: #2c6a37;
+    --good-soft: #e6f0e5;
+    --info: #33587a;
+    --info-soft: #e7eef5;
+    --display: "Iowan Old Style", "Palatino Linotype", Palatino, "Songti SC", "Source Han Serif SC", serif;
+    --body: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --mono: "SF Mono", "JetBrains Mono", Menlo, Consolas, "Liberation Mono", monospace;
+    --measure: 70ch;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #14161a;
+      --surface: #1b1e23;
+      --surface-2: #23262c;
+      --fg: #e9e6df;
+      --fg-muted: #a7a29a;
+      --fg-faint: #7d7972;
+      --rule: #2e3238;
+      --rule-strong: #3f444b;
+      --accent: #6fb3a4;
+      --accent-soft: #1d302d;
+      --critical: #ef8a72;
+      --critical-soft: #3a221d;
+      --warn: #d9ab5e;
+      --warn-soft: #362b18;
+      --good: #85c596;
+      --good-soft: #1e2f22;
+      --info: #8fb4d6;
+      --info-soft: #1e2a35;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #14161a;
+    --surface: #1b1e23;
+    --surface-2: #23262c;
+    --fg: #e9e6df;
+    --fg-muted: #a7a29a;
+    --fg-faint: #7d7972;
+    --rule: #2e3238;
+    --rule-strong: #3f444b;
+    --accent: #6fb3a4;
+    --accent-soft: #1d302d;
+    --critical: #ef8a72;
+    --critical-soft: #3a221d;
+    --warn: #d9ab5e;
+    --warn-soft: #362b18;
+    --good: #85c596;
+    --good-soft: #1e2f22;
+    --info: #8fb4d6;
+    --info-soft: #1e2a35;
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--body);
+    font-size: 16px;
+    line-height: 1.65;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    padding-block: 0 5rem;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 980px; margin: 0 auto; }
+
+  header.masthead {
+    border-bottom: 2px solid var(--fg);
+    padding-block: 2.75rem 1.25rem;
+    margin-bottom: 2.5rem;
+  }
+  .kicker {
+    font-family: var(--mono);
+    font-size: 0.72rem;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    color: var(--accent);
+    margin: 0 0 0.9rem;
+  }
+  h1 {
+    font-family: var(--display);
+    font-weight: 600;
+    font-size: clamp(2rem, 5vw, 3.1rem);
+    line-height: 1.1;
+    letter-spacing: -0.015em;
+    text-wrap: balance;
+    margin: 0 0 0.85rem;
+  }
+  .subtitle {
+    font-size: 1.06rem;
+    color: var(--fg-muted);
+    max-width: var(--measure);
+    margin: 0 0 1.6rem;
+  }
+  .meta-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 2.25rem;
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    color: var(--fg-faint);
+  }
+  .meta-grid b { color: var(--fg-muted); font-weight: 500; }
+
+  .verdict {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 1.25rem 1.5rem;
+    align-items: start;
+    background: var(--surface);
+    border: 1px solid var(--rule-strong);
+    border-left: 5px solid var(--warn);
+    border-radius: 3px;
+    padding: 1.4rem 1.5rem;
+    margin-bottom: 2.5rem;
+  }
+  .verdict .stamp {
+    font-family: var(--mono);
+    font-size: 0.7rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--warn);
+    border: 1.5px solid var(--warn);
+    border-radius: 2px;
+    padding: 0.3rem 0.55rem;
+    white-space: nowrap;
+  }
+  .verdict p { margin: 0; max-width: var(--measure); }
+  .verdict p + p { margin-top: 0.6rem; }
+  @media (max-width: 560px) {
+    .verdict { grid-template-columns: 1fr; gap: 0.8rem; }
+    .verdict .stamp { justify-self: start; }
+  }
+
+  h2 {
+    font-family: var(--display);
+    font-size: 1.55rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    margin: 3rem 0 0.35rem;
+    padding-bottom: 0.4rem;
+    border-bottom: 1px solid var(--rule);
+  }
+  h2 .num {
+    font-family: var(--mono);
+    font-size: 0.8rem;
+    color: var(--accent);
+    margin-right: 0.6rem;
+    vertical-align: 0.15em;
+  }
+  h3 {
+    font-family: var(--body);
+    font-size: 1rem;
+    font-weight: 650;
+    margin: 1.9rem 0 0.45rem;
+  }
+  p { margin: 0.65rem 0; max-width: var(--measure); }
+  ul, ol { margin: 0.6rem 0; padding-left: 1.3rem; max-width: var(--measure); }
+  li { margin: 0.32rem 0; }
+  li::marker { color: var(--fg-faint); }
+  strong { font-weight: 650; }
+  code {
+    font-family: var(--mono);
+    font-size: 0.85em;
+    background: var(--surface-2);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+    padding: 0.08em 0.34em;
+    overflow-wrap: anywhere;
+  }
+  .lead { color: var(--fg-muted); }
+
+  .scroller { overflow-x: auto; margin: 1rem 0; border: 1px solid var(--rule); border-radius: 3px; background: var(--surface); }
+  table { border-collapse: collapse; width: 100%; font-size: 0.9rem; min-width: 560px; }
+  th, td { text-align: left; padding: 0.6rem 0.85rem; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  th {
+    font-family: var(--mono);
+    font-size: 0.7rem;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--fg-faint);
+    font-weight: 500;
+    background: var(--surface-2);
+    white-space: nowrap;
+  }
+  tbody tr:last-child td { border-bottom: none; }
+  td.num { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  td code { font-size: 0.8rem; }
+
+  .pill {
+    display: inline-block;
+    font-family: var(--mono);
+    font-size: 0.68rem;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    padding: 0.12rem 0.46rem;
+    border-radius: 999px;
+    border: 1px solid transparent;
+    white-space: nowrap;
+  }
+  .pass { color: var(--good); background: var(--good-soft); border-color: var(--good); }
+  .fail { color: var(--critical); background: var(--critical-soft); border-color: var(--critical); }
+  .part { color: var(--warn); background: var(--warn-soft); border-color: var(--warn); }
+  .na   { color: var(--fg-faint); background: var(--surface-2); border-color: var(--rule-strong); }
+  .sev-crit { color: var(--critical); }
+  .sev-high { color: var(--critical); }
+  .sev-med  { color: var(--warn); }
+  .sev-low  { color: var(--fg-muted); }
+
+  .scores {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: 1px;
+    background: var(--rule);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+    margin: 1.25rem 0 0.5rem;
+    overflow: hidden;
+  }
+  .score { background: var(--surface); padding: 1rem 1.1rem; }
+  .score .k {
+    font-family: var(--mono);
+    font-size: 0.68rem;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--fg-faint);
+    display: block;
+    margin-bottom: 0.35rem;
+  }
+  .score .v {
+    font-family: var(--display);
+    font-size: 1.7rem;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+  }
+  .score .v small { font-size: 0.85rem; color: var(--fg-faint); font-family: var(--body); }
+
+  .finding {
+    background: var(--surface);
+    border: 1px solid var(--rule);
+    border-left: 4px solid var(--rule-strong);
+    border-radius: 3px;
+    padding: 1rem 1.15rem;
+    margin: 0.85rem 0;
+  }
+  .finding.crit { border-left-color: var(--critical); }
+  .finding.high { border-left-color: var(--critical); }
+  .finding.med  { border-left-color: var(--warn); }
+  .finding.low  { border-left-color: var(--rule-strong); }
+  .finding .head { display: flex; flex-wrap: wrap; gap: 0.6rem 0.9rem; align-items: baseline; margin-bottom: 0.4rem; }
+  .finding .id { font-family: var(--mono); font-size: 0.78rem; color: var(--fg-faint); }
+  .finding .title { font-weight: 650; font-size: 0.98rem; }
+  .finding .sev { font-family: var(--mono); font-size: 0.7rem; letter-spacing: 0.07em; text-transform: uppercase; }
+  .finding p, .finding ul { font-size: 0.92rem; margin: 0.4rem 0 0; }
+  .finding .loc {
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    color: var(--accent);
+    display: block;
+    margin-top: 0.45rem;
+    overflow-wrap: anywhere;
+  }
+  .finding .repro {
+    margin-top: 0.6rem;
+    background: var(--surface-2);
+    border: 1px solid var(--rule);
+    border-radius: 3px;
+    padding: 0.55rem 0.75rem;
+    font-family: var(--mono);
+    font-size: 0.78rem;
+    overflow-x: auto;
+    white-space: pre;
+    color: var(--fg-muted);
+  }
+
+  .callout {
+    background: var(--accent-soft);
+    border-radius: 3px;
+    padding: 0.95rem 1.15rem;
+    margin: 1.1rem 0;
+    font-size: 0.94rem;
+  }
+  .callout p { margin: 0.25rem 0; }
+  .callout .lbl {
+    font-family: var(--mono);
+    font-size: 0.7rem;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--accent);
+    display: block;
+    margin-bottom: 0.35rem;
+  }
+
+  footer {
+    margin-top: 3.5rem;
+    padding-top: 1.1rem;
+    border-top: 1px solid var(--rule);
+    font-family: var(--mono);
+    font-size: 0.75rem;
+    color: var(--fg-faint);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem 1.5rem;
+  }
+  a { color: var(--accent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  @media (prefers-reduced-motion: no-preference) {
+    .finding, .verdict { transition: border-color 120ms ease; }
+  }
+</style>
+
+<div class="wrap">
+  <header class="masthead">
+    <p class="kicker">验收报告 · 独立复核</p>
+    <h1>PC-to-Homelab 技能验收</h1>
+    <p class="subtitle">对一个面向 Agent 的「把闲置 PC 改造成家庭服务器」Skill 包做静态审查与实测。结论：Phase 1（只读检测与规划）已达交付水准；Phase 2–4（部署与运维）存在会阻断或破坏数据的缺陷，尚不可投产。</p>
+    <div class="meta-grid">
+      <span><b>项目</b> pc2homelab-skills</span>
+      <span><b>版本</b> v1.0.0 · 提交 e934d65</span>
+      <span><b>规模</b> 76 文件 · ~10.8k 行</span>
+      <span><b>验收日期</b> 2026-12-16</span>
+      <span><b>环境</b> macOS 25.6 / Python 3.10–3.14 / Docker / Ansible core 2.17–2.21</span>
+    </div>
+  </header>
+
+  <div class="verdict">
+    <span class="stamp">有条件通过</span>
+    <div>
+      <p><strong>Phase 1 通过。</strong>只读检测、六态证据、系统选型、计划生成与静态校验均实测通过；48 个单元测试在 4 个 Python 版本上全部通过，Docker 集成测试以 root 与非 root 各 74 项全通过，技能目录只读挂载下无任何写入副作用。</p>
+      <p><strong>Phase 2–4 不通过。</strong>发现 3 个阻断级缺陷（剧本无法运行、备份排除参数失效、重新渲染时数据库密码被静默更换）和 4 个高危缺陷（计划校验命令不存在、状态门禁可被绕过、计划审批后仍可被篡改、磁盘 <code>unknown</code> 风险被当作可用）。共 20 项发现，其中阻断 3 项、高危 4 项、中危 8 项、低危 5 项。</p>
+    </div>
+  </div>
+
+  <div class="scores">
+    <div class="score"><span class="k">验收结论</span><span class="v">有条件</span></div>
+    <div class="score"><span class="k">单元测试</span><span class="v">48<small> / 48</small></span></div>
+    <div class="score"><span class="k">集成检查</span><span class="v">148<small> / 148</small></span></div>
+    <div class="score"><span class="k">发现缺陷</span><span class="v">20</span></div>
+    <div class="score"><span class="k">阻断 / 高危</span><span class="v">3<small> / 4</small></span></div>
+  </div>
+
+  <h2><span class="num">01</span>验收范围与方法</h2>
+  <p class="lead">依据 <code>PRD.md</code> 的验收标准（Phase 1「只读生成报告与计划、不得修改系统与磁盘」，Phase 2–4 的部署与运维目标）和 <code>SKILL.md</code> 自身声明的 8 条安全规则，做四类检查。</p>
+  <div class="scroller">
+    <table>
+      <thead><tr><th>类型</th><th>方法</th><th>覆盖</th><th>结果</th></tr></thead>
+      <tbody>
+        <tr><td>单元测试</td><td>按项目自带命令在 Python 3.10 / 3.11 / 3.12 / 3.14 运行</td><td>评估、规划、磁盘安全、审批门禁、YAML、CLI 回归</td><td><span class="pill pass">48/48</span></td></tr>
+        <tr><td>集成测试</td><td>Debian 容器内以 root 与 uid 65534 各跑完整流程，不带 PyYAML，技能目录只读挂载</td><td>检测、六态、data_risk、计划校验、审批、8 个 Compose 模板、端口绑定、健康/备份 CLI</td><td><span class="pill pass">74+74/148</span></td></tr>
+        <tr><td>Ansible 复核</td><td>容器内安装 ansible-core 2.17 与 2.21 + community.general/ansible.posix，对 7 个剧本做 <code>--syntax-check</code> 与 <code>--check</code> 实跑</td><td>全部剧本</td><td><span class="pill fail">2 个失败</span></td></tr>
+        <tr><td>对抗性验证</td><td>手工构造输入，验证门禁、拒绝路径、幂等与失败模式</td><td>审批绕过、计划篡改、密码再生成、备份参数、磁盘风险</td><td><span class="pill fail">11 项不符合</span></td></tr>
+        <tr><td>文档一致性</td><td>把 SKILL.md / README 中每条可执行声明与实际行为对拍</td><td>路径、命令、参数、CI 步骤</td><td><span class="pill part">6 处偏差</span></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>未覆盖：真实物理主机上的检测（本项目运行于 macOS，目标硬件不可得），真实 NAS 系统的安装与 SMB/Docker 全链路部署，以及 Unraid/TrueNAS 交互式 UI 步骤——这些属于 PRD 明确列为人工门禁的范围。</p>
+
+  <h2><span class="num">02</span>逐项验收结论</h2>
+  <div class="scroller">
+    <table>
+      <thead><tr><th>验收项</th><th>PRD 要求</th><th>结论</th><th>证据摘要</th></tr></thead>
+      <tbody>
+        <tr><td>硬件检测</td><td>CPU/内存/主板/磁盘/网卡/GPU/电源，统一 JSON</td><td><span class="pill pass">通过</span></td><td>CPU 核心数/线程数、RAM、磁盘型号与序列号均实测；macOS 与容器环境正确标注 <code>not_applicable</code></td></tr>
+        <tr><td>六态证据模型</td><td>不得把缺失信息当成不存在</td><td><span class="pill pass">通过</span></td><td><code>detected/unknown/failed/unavailable/permission/not_applicable</code> 完整实现，缺失 smartctl 时标 <code>unavailable</code> 而非 0 块盘</td></tr>
+        <tr><td>磁盘身份与 data_risk</td><td>型号+序列号+容量+WWN 交叉确认</td><td><span class="pill pass">通过</span></td><td>LSBLK 解析、LUKS/LVM/ZFS/mdadm 管理层识别、boot 盘强制排除</td></tr>
+        <tr><td>系统选型</td><td>不得默认 Unraid，须给理由与不推荐原因</td><td><span class="pill pass">通过</span></td><td>PRD 场景实测推荐 OpenMediaVault 87 分，Unraid 因双盘不足与授权成本被拒</td></tr>
+        <tr><td>存储规划</td><td>按盘数与容价比选布局，RAID 不得冒充备份</td><td><span class="pill part">部分通过</span></td><td>布局选择正确；但 <code>data_risk: unknown</code> 的盘被计入可用容量（见 F-07）</td></tr>
+        <tr><td>部署计划</td><td>分阶段、可中断恢复、每步有验证与回滚</td><td><span class="pill part">部分通过</span></td><td>20 步结构完整且静态校验通过；但 7 个部署步骤的 verify 命令不存在（F-04）</td></tr>
+        <tr><td>分级审批</td><td>L0 自动 / L2 确认 / L3 单独确认+口令</td><td><span class="pill part">部分通过</span></td><td>库函数门禁严格；CLI 可用 <code>--level</code> 绕过（F-05）</td></tr>
+        <tr><td>状态管理</td><td>结构化状态文件、digest 绑定审批</td><td><span class="pill fail">不通过</span></td><td>digest 只读取不重算，审批后篡改计划仍判合法（F-06）</td></tr>
+        <tr><td>Docker 部署</td><td>每应用独立 Compose、持久化、0600 凭据、端口冲突检查</td><td><span class="pill part">部分通过</span></td><td>8 个模板渲染通过、env 0600、UI 端口绑 127.0.0.1；但密码硬编码进 compose 且每次重渲染都变（F-03/F-14）</td></tr>
+        <tr><td>备份与恢复</td><td>restic 定时备份、恢复演练验证</td><td><span class="pill fail">不通过</span></td><td>备份脚本生成错误参数导致备份必然失败（F-02/F-13）</td></tr>
+        <tr><td>Ansible 剧本</td><td>幂等、可 --check、有确认门禁</td><td><span class="pill fail">不通过</span></td><td><code>prepare_system.yml</code> 使用了不存在的模块（F-01）</td></tr>
+        <tr><td>健康检查</td><td>统一健康报告、只读</td><td><span class="pill part">部分通过</span></td><td>报告结构清晰、标记 read_only；但把正常状态 <code>configured</code> 报为备份失败（F-15）</td></tr>
+        <tr><td>跨 Agent 兼容</td><td>不依赖 Claude 专属工具</td><td><span class="pill pass">通过</span></td><td>纯标准库 + 文件读写，frontmatter 含 <code>agent_created</code>，5 个安装目标</td></tr>
+        <tr><td>测试与 CI</td><td>提供测试、实际执行、结果可复现</td><td><span class="pill part">部分通过</span></td><td>测试质量高；但 CI 的安装步骤必然失败（F-17），未覆盖剧本</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2><span class="num">03</span>缺陷清单</h2>
+  <p class="lead">按严重程度排序。每条均附复现证据；编号供后续修复跟踪。</p>
+
+  <h3>阻断级 —— 功能不可用或导致数据风险</h3>
+
+  <div class="finding crit">
+    <div class="head"><span class="id">F-01</span><span class="title">基础主机剧本使用了不存在的 Ansible 模块</span><span class="sev sev-crit">阻断</span></div>
+    <p><code>prepare_system.yml</code> 用 <code>ansible.builtin.timezone</code> 设置时区。该模块并不存在（属 <code>community.general.timezone</code>）。受影响的是 <code>bootstrap-host</code>——Phase 2 的第一个自动化步骤，因此阶段 2 一开始就失败。</p>
+    <span class="loc">playbooks/prepare_system.yml:107</span>
+    <div class="repro">$ ansible-playbook --syntax-check playbooks/prepare_system.yml
+ERROR! couldn't resolve module/action 'ansible.builtin.timezone'.
+（ansible-core 2.17.7 与 2.21.7 均复现；community.general 14.1.0 已安装）</div>
+  </div>
+
+  <div class="finding crit">
+    <div class="head"><span class="id">F-02</span><span class="title">备份脚本的排除参数带前导空格，导致 restic 拒绝执行</span><span class="sev sev-crit">阻断</span></div>
+    <p>模板中 <code>{%- for %}</code> 会吃掉循环前的空格，而循环体前留有一个字面空格，渲染后得到 <code>\ --exclude=/srv/homelab/photos/raw-cache</code>。bash 把反斜杠+空格视为转义空格，参数变成 <code>" --exclude=…"</code>（带前导空格），restic 会当作未知子命令报错。备份任务在 <code>set -euo pipefail</code> 下直接失败。</p>
+    <span class="loc">playbooks/configure_backup.yml:76</span>
+    <div class="repro">渲染后实际参数：
+  [restic] [backup] [/srv/homelab/apps] [/srv/homelab/documents]
+  [ --exclude=/srv/homelab/photos/raw-cache] [--tag] [p2h] [--host] […]
+（用一个 stub 替换 restic 后实跑复核）</div>
+  </div>
+
+  <div class="finding crit">
+    <div class="head"><span class="id">F-03</span><span class="title">每次重新渲染都会静默更换数据库密码</span><span class="sev sev-crit">阻断</span></div>
+    <p><code>_env_for()</code> 每次调用都生成新密码。重复执行 <code>deploy_service.py</code>（计划里 dry-run 后紧跟正式部署，或任何重试）都会重写 env 文件；此时 PostgreSQL 数据卷里仍是旧密码，应用随即无法连接数据库——对 Immich 就是照片库不可用。</p>
+    <span class="loc">scripts/lib/deploy.py:61, 72, 112 · templates/docker-compose/immich.yml:70</span>
+    <div class="repro">第一次：DB_PASSWORD=…5m_Tid1qWAC0
+第二次：DB_PASSWORD=…mXqj2nn061Pg
+（同一服务、同一 state 目录，仅重复 --dry-run）</div>
+  </div>
+
+  <h3>高危 —— 安全门禁失效或计划不可执行</h3>
+
+  <div class="finding high">
+    <div class="head"><span class="id">F-04</span><span class="title">7 个部署步骤的验证命令不存在</span><span class="sev sev-high">高危</span></div>
+    <p>规划器为每个服务生成 <code>validate_system.py --service X</code>，但该脚本没有 <code>--service</code> 参数。exit code 恒为 2，等于每个应用部署都「验证失败」。PRD 要求每步必须有可执行的验证。</p>
+    <span class="loc">scripts/lib/planner.py:192 · scripts/validate_system.py</span>
+    <div class="repro">$ python3 scripts/validate_system.py --service immich
+validate_system.py: error: unrecognized arguments: --service immich   (exit 2)</div>
+  </div>
+
+  <div class="finding high">
+    <div class="head"><span class="id">F-05</span><span class="title">状态门禁可被 CLI 的 --level 参数绕过</span><span class="sev sev-high">高危</span></div>
+    <p><code>manage_state.py step</code> 的 <code>--level</code> 默认 0，且直接作为门禁判断依据，没有从计划回填真实等级。任何 Agent 若以 <code>--level 0</code> 记录 L3 步骤，就能在零审批状态下把「格式化磁盘」标成 done。库函数 <code>state.record_step</code> 本身是严格的，绕过发生在 CLI 边界。另一个相关的绕过点是 <code>check-approval --level 0</code> 对 L3 步骤返回 ok。</p>
+    <span class="loc">scripts/manage_state.py:113, 139, 144</span>
+    <div class="repro">$ manage_state.py step --id configure-storage --status done --level 0
+{"ok": true, …}
+随后 status 显示：  [x] configure-storage (L3) … [done]
+（当时 Approvals: none）</div>
+  </div>
+
+  <div class="finding high">
+    <div class="head"><span class="id">F-06</span><span class="title">计划审批后仍可被篡改，digest 从不重算</span><span class="sev sev-high">高危</span></div>
+    <p><code>plan_digest</code> 写在计划文件里，执行侧只比较这个字段的字符串，从不根据内容重算。用户批准 digest 之后，修改同一 YAML 中的任何命令（例如把 install-os 换成 <code>dd if=/dev/zero of=/dev/sda</code>）都不会使 digest 失效，审批跑偏。</p>
+    <span class="loc">scripts/lib/state.py:70, 77 · scripts/lib/validation.py:56</span>
+    <div class="repro">篡改 install-os 命令后：
+  digest 仍为 7652748f47879382
+  manage_state.py step --id install-os --status done --level 3 → ok
+  validate_system.py --mode plan → {"ok": true, "errors": 0}</div>
+  </div>
+
+  <div class="finding high">
+    <div class="head"><span class="id">F-07</span><span class="title">data_risk: unknown 的磁盘被视为可用，preflight 放过</span><span class="sev sev-high">高危</span></div>
+    <p>评估只排除 <code>protected</code>，<code>unknown</code>（有分区/挂载但无法确认是否含数据）被计入可用容量并进入存储布局；preflight 只拒绝 <code>protected</code>，<code>unknown</code> 目标通过。这直接触碰 SKILL.md 规则 2「unknown 意味着不知道，不能推断」与规则 4「绝不初始化含数据的盘」。</p>
+    <span class="loc">scripts/lib/assessment.py:100 · scripts/lib/validation.py:190</span>
+    <div class="repro">sda=safe_to_use, sdb=unknown(含挂载分区)
+  → storage: btrfs-raid1, disk_count=2
+  → preflight(approved=[sdb]) → {"ok": true, "errors": 0}
+单块 unknown 盘 → layout=single-disk, usable 1.9 TB</div>
+  </div>
+
+  <h3>中危 —— 可靠性、可维护性与一致性</h3>
+
+  <div class="finding med">
+    <div class="head"><span class="id">F-08</span><span class="title">configure_storage.yml 使用未定义变量 homelab_root</span><span class="sev sev-med">中危</span></div>
+    <p>剧本第 118 行写入 <code>{{ homelab_root }}/.p2h-state/storage_map.json</code>，但剧本 <code>vars</code> 中并无该变量，文档给出的 <code>-e</code> 示例也未传。该任务必然因 undefined variable 失败——且发生在磁盘已经格式化之后，属于「格式化成功但状态未记录」的半完成状态。</p>
+    <span class="loc">playbooks/configure_storage.yml:118</span>
+  </div>
+
+  <div class="finding med">
+    <div class="head"><span class="id">F-09</span><span class="title">configure_storage.yml 用 command 模块执行 shell 内建命令</span><span class="sev sev-med">中危</span></div>
+    <p><code>ansible.builtin.command: "command -v {{ item }}"</code>：<code>command</code> 是 shell 内建，不直接调用 shell，模块无法执行。实测报 <code>Error executing command</code>（rc=2），剧本在正式格式化前就中止。应改为 <code>ansible.builtin.shell</code> 或 <code>stat</code>/<code>package_facts</code>。</p>
+    <span class="loc">playbooks/configure_storage.yml:44</span>
+  </div>
+
+  <div class="finding med">
+    <div class="head"><span class="id">F-10</span><span class="title">计划中的 requirements 路径与实际用法不一致</span><span class="sev sev-med">中危</span></div>
+    <p>规划器生成 <code>generate_plan.py --requirements state/requirements.yaml</code>，但 SKILL.md 全程让用户把文件放在仓库根 <code>requirements.yaml</code>，且没有任何步骤把它复制进 state。按计划执行 assess-system 会抛 <code>FileNotFoundError</code>。</p>
+    <span class="loc">scripts/lib/planner.py:88</span>
+  </div>
+
+  <div class="finding med">
+    <div class="head"><span class="id">F-11</span><span class="title">依赖关系不对状态转换生效</span><span class="sev sev-med">中危</span></div>
+    <p><code>next_steps()</code> 尊重 <code>depends_on</code>，但 <code>record_step</code> 不检查。实测可在 <code>install-docker</code> 仍 pending 时把 <code>deploy-immich</code> 标为 done，在 <code>install-os</code> 未完成时把 <code>bootstrap-host</code> 标为 done。状态文件因此可能描述一个物理上不可能的执行顺序。</p>
+    <span class="loc">scripts/lib/state.py:60-120 · scripts/lib/planner.py:333</span>
+  </div>
+
+  <div class="finding med">
+    <div class="head"><span class="id">F-12</span><span class="title">生成的计划缺少 approved_disk_targets，preflight 永远无法真正就绪</span><span class="sev sev-med">中危</span></div>
+    <p>preflight 的序列号/数据校验严格依赖 <code>approved_disk_targets</code>，而 <code>build_plan</code> 从不写入该字段，唯一出现处是测试与 schema。生产路径下 preflight 只会返回 <code>no-explicit-targets</code>，序列号比对与数据风险检查在真实流程中未被使用。</p>
+    <span class="loc">scripts/lib/validation.py:159 · scripts/lib/planner.py:250</span>
+  </div>
+
+  <div class="finding med">
+    <div class="head"><span class="id">F-13</span><span class="title">备份流程没有生成 manifest，恢复演练路径不可用</span><span class="sev sev-med">中危</span></div>
+    <p><code>check_backup.py --restore-drill</code> 期望 <code>manifest.json</code>，但备份剧本没有写 manifest 的步骤，restic 也不产出该格式。README 声称「备份 + 恢复演练」完整可用，实际只有配置。</p>
+    <span class="loc">scripts/check_backup.py:67 · playbooks/configure_backup.yml</span>
+  </div>
+
+  <div class="finding med">
+    <div class="head"><span class="id">F-14</span><span class="title">数据库密码以明文写入 docker-compose.yml</span><span class="sev sev-med">中危</span></div>
+    <p>模板直接把 <code>${DB_PASSWORD}</code> 渲染成明文，导致密码同时存在于 compose 文件与 env 文件（两者都是 0600，但 compose 文件通常会被复制/审阅/提交）。SKILL.md 的「用环境变量和 Secret 管理凭据」在渲染环节被抵消。</p>
+    <span class="loc">scripts/lib/deploy.py:112 · templates/docker-compose/immich.yml:70</span>
+  </div>
+
+  <div class="finding med">
+    <div class="head"><span class="id">F-15</span><span class="title">健康检查把正常状态 configured 报为备份失败</span><span class="sev sev-med">中危</span></div>
+    <p>备份剧本写入 <code>status: "configured"</code>，而 health_check 只把 <code>ok/success/verified</code> 视为健康。刚配置完、尚未跑过一次备份的新主机，健康报告立即出现「backup job restic-local status=configured」告警。</p>
+    <span class="loc">playbooks/configure_backup.yml:126 · scripts/health_check.py</span>
+  </div>
+
+  <h3>低危 —— 健壮性与文档</h3>
+
+  <div class="finding low">
+    <div class="head"><span class="id">F-16</span><span class="title">风险分类规则对若干破坏性命令判为 L0</span><span class="sev sev-low">低危</span></div>
+    <p><code>classify_command</code> 对 <code>curl … | bash</code>、<code>tee /etc/fstab</code>、<code>sed -i /etc/fstab</code>、<code>chmod 777</code>、<code>docker run -v /srv:/data … rm -rf</code> 均返回 0。目前计划里没有这些命令，因此是潜在缺口而非实际漏洞；但 <code>protected_paths</code> 与 <code>forbidden_public_ports</code> 两份安全配置完全未被代码使用。</p>
+    <span class="loc">configs/risk_levels.yaml · scripts/lib/validation.py:29</span>
+  </div>
+
+  <div class="finding low">
+    <div class="head"><span class="id">F-17</span><span class="title">CI 的安装步骤在干净的 HOME 下必然失败</span><span class="sev sev-low">低危</span></div>
+    <p>CI 执行 <code>./install.sh --target all</code>，但安装器在没有任何已存在的 skills 目录时以 exit 1 退出。GitHub runner 的 <code>$HOME</code> 是干净的，故该 job 恒红——这也意味着 CI 从未真正验证过安装器成功路径。</p>
+    <span class="loc">.github/workflows/integration.yml · install.sh:118</span>
+    <div class="repro">$ HOME=/tmp/clean-home ./install.sh --target all
+error: no matching install target directories found under $HOME   (exit 1)</div>
+  </div>
+
+  <div class="finding low">
+    <div class="head"><span class="id">F-18</span><span class="title">缺失 requirements 文件时抛出未捕获异常</span><span class="sev sev-low">低危</span></div>
+    <p><code>--requirements /nonexistent.yaml</code> 打印长篇 Python traceback 而非结构化错误。其余入口（未知服务、未知 OS）都正确处理，此处不一致。</p>
+    <span class="loc">scripts/generate_plan.py:50</span>
+  </div>
+
+  <div class="finding low">
+    <div class="head"><span class="id">F-19</span><span class="title">assess() 对缺项需求不做默认填充</span><span class="sev sev-low">低危</span></div>
+    <p>直接调用 <code>assess()</code> 时 <code>admin_expertise</code>、<code>existing_data_must_be_preserved</code> 为 <code>None</code>，只有 <code>generate_plan.py</code> 的合并层提供默认值。作为宣称「纯函数、可独立测试」的模块，默认值应在其内部。</p>
+    <span class="loc">scripts/lib/assessment.py:290</span>
+  </div>
+
+  <div class="finding low">
+    <div class="head"><span class="id">F-20</span><span class="title">静态检查与文档的细碎问题</span><span class="sev sev-low">低危</span></div>
+    <ul>
+      <li><code>check_backup.py</code> 使用 <code>Dict</code> 但未导入（pyflakes undefined name），运行时若走到该注解仍有风险。</li>
+      <li>3 处未使用导入；<code>install_docker.yml</code> 的 <code>apt_repository</code> 在 core 2.25 将移除。</li>
+      <li>部署未固定 Ansible collection 版本，仓库内也没有 <code>requirements.yml</code>。</li>
+      <li>README 的「所有操作包装为结构化脚本」在剧本层不成立：剧本内的 assert 是唯一门禁。</li>
+    </ul>
+  </div>
+
+  <h2><span class="num">04</span>值得肯定之处</h2>
+  <ul>
+    <li><strong>安全模型的设计质量高于实现。</strong>六态证据、data_risk 三分类、L0–L3 分级、L3 需口令、不可颠倒的依赖图、每步 verify/abort_if/rollback——这是一套按「会损坏数据」的标准设计的契约，在同类 Agent Skill 中少见。</li>
+    <li><strong>测试是真正的测试。</strong>集成测试把技能目录只读挂载跑完全流程，等于用挂载权限证明「Phase 1 无写入」；无 PyYAML 环境强制走自研解析器；非 root 场景单独跑一遍；端口绑定用白名单断言而非抽查。</li>
+    <li><strong>自研 YAML 解析器有边界。</strong>遇到不支持的语法报明确错误，而不是静默产出错误数据；这一点正是很多实现翻车的地方。</li>
+    <li><strong>文档与代码的对应关系可验证。</strong>SKILL.md 引用的每个路径都存在，frontmatter 契约有测试覆盖，安装器有 verify 子命令。</li>
+    <li><strong>没有夸大宣传的迹象。</strong>README 明说「未在真实硬件验证前不要声称全自动安装」，把 BIOS/USB 列为人工门禁。</li>
+  </ul>
+
+  <h2><span class="num">05</span>关键说明</h2>
+  <div class="callout">
+    <span class="lbl">关于 CI 绿灯</span>
+    <p>本报告的单元与集成测试结果，是直接运行项目命令得到的，不是读 CI 徽章。现有 CI 既未执行 Ansible 检查（因此 F-01 未被发现），安装步骤本身也会失败（F-17）；若仓库的 CI 显示通过，原因只可能是 workflow 未真正在此提交上运行过。</p>
+  </div>
+  <div class="callout">
+    <span class="lbl">关于「通过」的边界</span>
+    <p>Phase 1 的「通过」指：在 Linux 目标机上能只读地生成完整清单、评估与计划，且不修改系统。这在容器与 macOS 上均已验证；但计划推荐结果依赖 <code>configs/*.yaml</code> 的人工阈值，PRD 要求的「真实硬件上验收」仍未发生，因此这是代码层面的通过，不是现场层面的通过。</p>
+  </div>
+
+  <h2><span class="num">06</span>修复优先级建议</h2>
+  <div class="scroller">
+    <table>
+      <thead><tr><th>批次</th><th>范围</th><th>验收方式</th></tr></thead>
+      <tbody>
+        <tr><td class="num">P0</td><td>F-01、F-02、F-03、F-05、F-06：让「剧本能跑」「备份真的备份」「密码稳定」「门禁不可绕」「计划不可篡改」</td><td>剧本 <code>--syntax-check</code> + <code>--check</code> 进 CI；dry-run 两次密码一致；用 L3 步骤 + 伪造 level 的用例必须被拒；篡改命令后 digest 必须失配</td></tr>
+        <tr><td class="num">P1</td><td>F-04、F-07、F-09、F-10：让计划每步可验证、unknown 盘不可用、剧本命令合法、requirements 路径统一</td><td>对生成的计划逐条执行 verify；unknown 盘用例必须被拒；端到端按计划跑 assess-system</td></tr>
+        <tr><td class="num">P2</td><td>F-08、F-11、F-12、F-13、F-14、F-15：补全变量、依赖校验、目标落盘、manifest、Secret 外置、健康状态语义</td><td>新增对应单元测试；playbook 在容器内 --check 通过</td></tr>
+        <tr><td class="num">P3</td><td>F-16–F-20：分类规则扩展、CI 安装器、异常友好化、默认值内聚、清理</td><td>把 <code>install.sh</code>、ansible 检查、pyflakes 纳入 CI</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p>在 P0 与 P1 完成之前，建议把 README 的阶段表改为：Phase 1「可用」，Phase 2–4「实验性，勿用于含数据的生产主机」。这不改变已发布的结论，只是让阶段状态与实测一致。</p>
+
+  <footer>
+    <span>审查方式：静态阅读 + 单元/集成/Ansible 实测 + 对抗性输入</span>
+    <span>生成时间 2026-12-16</span>
+  </footer>
+</div>
