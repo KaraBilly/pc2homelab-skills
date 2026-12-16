@@ -13,6 +13,7 @@ import re
 from typing import Any, Dict, List, Optional
 
 from . import simplyaml
+from .planhash import verify_plan_digest
 from .probes.disks import detect_disks
 from .util import skill_root
 
@@ -53,6 +54,12 @@ def validate_plan(plan: Dict[str, Any], execution: Optional[Dict[str, Any]] = No
     approved_plan = None
     if execution:
         approved_plan = (execution.get("approvals") or {}).get("plan")
+    if not verify_plan_digest(plan):
+        error(
+            "plan-digest-mismatch",
+            "Plan content does not match its plan_digest: the plan was edited after "
+            "generation. Regenerate the plan and re-approve it.",
+        )
     if approved_plan and approved_plan.get("digest") != plan.get("plan_digest"):
         error(
             "plan-digest-mismatch",
@@ -187,12 +194,14 @@ def preflight(plan: Dict[str, Any]) -> Dict[str, Any]:
                 "message": f"Target disk {name} serial changed: expected {expected_serial}, "
                            f"found {disk.get('serial')}.",
             })
-        if disk.get("data_risk") == "protected":
+        if disk.get("data_risk") != "safe_to_use":
             errors += 1
             findings.append({
                 "severity": "error",
-                "code": "target-has-data",
-                "message": f"Target disk {name} is protected: {disk.get('data_risk_reasons')}",
+                "code": "target-data-risk-unknown" if disk.get("data_risk") == "unknown"
+                        else "target-has-data",
+                "message": f"Target disk {name} is not proven empty "
+                           f"(data_risk={disk.get('data_risk')}): {disk.get('data_risk_reasons')}",
             })
         if disk.get("boot_disk"):
             errors += 1

@@ -49,16 +49,36 @@ DEFAULT_REQUIREMENTS = {
 }
 
 
-def _load_requirements(path: str | None) -> dict:
-    if not path:
-        warn("no --requirements given; using default assumptions. Ask the user to confirm them.")
+def _load_requirements(path: str | None, state_dir: Path | None = None) -> dict:
+    """Load requirements, falling back to well-known locations before defaults.
+
+    The skill documents `requirements.yaml` at the repo root, while the plan's
+    own assess step runs from the skill directory. Both work: an explicit
+    path wins, then <state>/requirements.yaml, then ./requirements.yaml, then
+    the documented defaults.
+    """
+    candidates = []
+    if path:
+        candidates.append(Path(path).expanduser())
+    if state_dir is not None:
+        candidates.append(Path(state_dir) / "requirements.yaml")
+    candidates.append(Path.cwd() / "requirements.yaml")
+    source = next((c for c in candidates if c.exists()), None)
+    if source is None:
+        if path:
+            raise SystemExit(
+                f"{path}: requirements file not found. Create it from "
+                "configs/requirements.example.yaml."
+            )
+        warn("no requirements file found; using default assumptions. "
+             "Ask the user to confirm them (copy configs/requirements.example.yaml).")
         return dict(DEFAULT_REQUIREMENTS)
-    data = simplyaml.load(path)
+    data = simplyaml.load(source)
     if not isinstance(data, dict):
-        raise SystemExit(f"{path}: requirements must be a mapping")
+        raise SystemExit(f"{source}: requirements must be a mapping")
     merged = dict(DEFAULT_REQUIREMENTS)
     merged.update(data)
-    merged["_source"] = str(path)
+    merged["_source"] = str(source)
     return merged
 
 
@@ -101,7 +121,7 @@ def main(argv=None) -> int:
         return 0 if result["ok"] else 1
 
     inventory = _load_inventory(state_dir, args.inventory)
-    requirements = _load_requirements(args.requirements)
+    requirements = _load_requirements(args.requirements, state_dir)
     plan = build_plan(inventory, requirements, scope=args.scope)
     assessment = assess(inventory, requirements)
 

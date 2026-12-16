@@ -21,7 +21,16 @@ Produced by `generate_plan.py`. Shape: `references/schemas/deployment_plan.schem
 
 Each step: `id, phase, title, kind, level, approval, idempotent, commands[], verify,
 abort_if, rollback, destructive_targets[], depends_on[], confirm_phrase, status`.
-`plan_digest` is a sha256 prefix over the canonical plan; approval binds to it.
+`plan_digest` is a sha256 prefix over the canonical plan, excluding volatile
+timestamps and the digest field itself. Execution and validation recompute it
+from the plan's content and compare: editing any step after approval
+invalidates that approval.
+
+`candidate_disk_targets` lists disks the probe proved empty. They are
+candidates, not approval. `scripts/confirm_targets.py --target NAME:SERIAL`
+re-verifies each serial against the candidate and writes
+`approved_disk_targets`; the plan digest changes at that point, so the plan
+must be approved again.
 
 ## execution_state.json
 

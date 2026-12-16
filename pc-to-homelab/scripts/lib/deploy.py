@@ -43,7 +43,19 @@ def find_service(service_id: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _env_for(service_id: str, data_root: str) -> Dict[str, str]:
+def _env_for(service_id: str, data_root: str,
+             existing: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """Build the stack env file.
+
+    Secrets are reused from an existing env file when one is present. Generating
+    a fresh password on every render would silently break a running database
+    whose volume still holds the old one, so re-rendering must be harmless.
+    """
+    existing = existing or {}
+
+    def secret(name: str) -> str:
+        return existing.get(name) or _secret()
+
     base = {
         "RESTART_POLICY": "unless-stopped",
         "TZ": os.environ.get("TZ", "Etc/UTC"),
@@ -58,7 +70,7 @@ def _env_for(service_id: str, data_root: str) -> Dict[str, str]:
             "MODEL_CACHE_LOCATION": f"{data_root}/immich/model-cache",
             "DB_USERNAME": "immich",
             "DB_DATABASE_NAME": "immich",
-            "DB_PASSWORD": _secret(),
+            "DB_PASSWORD": secret("DB_PASSWORD"),
             "REDIS_VERSION": "7.4-alpine",
             "POSTGRES_VECTOR_VERSION": "pg16-v0.3.0",
             "IMMICH_PORT": "2283",
@@ -69,7 +81,7 @@ def _env_for(service_id: str, data_root: str) -> Dict[str, str]:
             "POSTGRES_VERSION": "16.4",
             "POSTGRES_USER": "homelab",
             "POSTGRES_DB": "homelab",
-            "POSTGRES_PASSWORD": _secret(),
+            "POSTGRES_PASSWORD": secret("POSTGRES_PASSWORD"),
             "PGDATA": f"{data_root}/postgres",
             "BACKUP_DIR": f"{data_root}/backups/postgres",
         })
@@ -78,7 +90,7 @@ def _env_for(service_id: str, data_root: str) -> Dict[str, str]:
     elif service_id == "tailscale":
         base.update({
             "TS_VERSION": "v1.80.2",
-            "TS_AUTHKEY": "CHANGE_ME_TAILSCALE_AUTHKEY",
+            "TS_AUTHKEY": existing.get("TS_AUTHKEY") or "CHANGE_ME_TAILSCALE_AUTHKEY",
             "TS_STATE_DIR_HOST": f"{data_root}/tailscale",
             "TS_EXTRA_ARGS": "--advertise-tags=tag:homelab",
         })
@@ -111,6 +123,29 @@ def _env_for(service_id: str, data_root: str) -> Dict[str, str]:
 
 def _secret(length: int = 32) -> str:
     return secrets.token_urlsafe(length)
+
+
+# A secret variable name interpolated directly into compose text. Secrets must
+# reach a container through env_file (mode 0600), never through the compose file.
+_SECRET_TEMPLATE_RE = re.compile(r"\$\{(?:DB_PASSWORD|POSTGRES_PASSWORD|TS_AUTHKEY)\b")
+
+
+def _read_env_file(path: Path) -> Dict[str, str]:
+    """Read KEY=VALUE pairs from an existing env file (empty if absent)."""
+    if not path.exists():
+        return {}
+    values: Dict[str, str] = {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value
+    return values
 
 
 def _render(text: str, env: Dict[str, str]) -> str:
@@ -152,7 +187,9 @@ def prepare(service_id: str, state_dir: Path, stack_root: str,
     if not template.exists():
         return {"ok": False, "error": f"template missing: {template}"}
 
-    env = _env_for(service_id, data_root)
+    env_path = Path(stack_root) / service_id / f"{service_id}.env"
+    existing = _read_env_file(env_path)
+    env = _env_for(service_id, data_root, existing)
     rendered = _render(template.read_text(encoding="utf-8"), env)
     unresolved = sorted(set(re.findall(r"\$\{([A-Za-z_][A-Za-z0-9_]*)[^}]*\}", rendered)))
     if unresolved:
@@ -160,11 +197,17 @@ def prepare(service_id: str, state_dir: Path, stack_root: str,
             "ok": False,
             "error": f"unresolved template variables for {service_id}: {', '.join(unresolved)}",
         }
+    if _SECRET_TEMPLATE_RE.search(rendered):
+        return {
+            "ok": False,
+            "error": f"{service_id}: template interpolates a secret into the compose file; "
+                     "reference it through env_file instead",
+        }
     stack_dir = Path(stack_root) / service_id
     stack_dir.mkdir(parents=True, exist_ok=True)
     compose_path = stack_dir / "docker-compose.yml"
-    env_path = stack_dir / f"{service_id}.env"
     atomic_write(compose_path, rendered)
+    os.chmod(compose_path, 0o644)
     lines = []
     for key, value in env.items():
         lines.append(f"{key}={value}")

@@ -1,0 +1,16 @@
+---
+# Ansible collection dependencies for PC-to-Homelab.
+#
+# Install before running any playbook:
+#   ansible-galaxy collection install -r requirements.yml
+#
+# The pinned ranges are the lowest versions that contain every module used:
+#   community.general.filesystem   configure_storage.yml
+#   community.general.timezone     prepare_system.yml
+#   ansible.posix.mount            configure_storage.yml
+
+collections:
+  - name: community.general
+    version: ">=9.0.0"
+  - name: ansible.posix
+    version: ">=1.5.0"

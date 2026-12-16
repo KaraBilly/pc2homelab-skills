@@ -92,12 +92,18 @@ def _compare(left: float, op: str, right: float) -> bool:
 
 
 def _usable_data_disks(inventory: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Disks that may become data disks: not boot, not protected, not tiny."""
+    """Disks that may become data disks: not boot, not protected, not tiny.
+
+    `data_risk: unknown` is deliberately excluded. Unknown means a signature
+    probe failed or was inconclusive; the skill's first safety rule is that
+    missing information is never treated as "no data". A disk only becomes a
+    target after a probe positively proved it holds nothing.
+    """
     disks = []
     for disk in inventory.get("disks", []):
         if disk.get("boot_disk"):
             continue
-        if disk.get("data_risk") == "protected":
+        if disk.get("data_risk") != "safe_to_use":
             continue
         size = disk.get("size_bytes") or 0
         if size < 32 * 10 ** 9:

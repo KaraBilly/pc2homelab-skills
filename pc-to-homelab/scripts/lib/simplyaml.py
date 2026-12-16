@@ -108,6 +108,11 @@ def _scalar(value: Any) -> str:
         "true", "false", "null", "yes", "no", "on", "off",
     ):
         return json.dumps(text, ensure_ascii=False)
+    # A string that looks like a number ("1.0", "0", "16.4") must stay a string
+    # across dump -> load, or a content digest computed before and after a
+    # round trip would differ. Quote it so the parser reads it back as text.
+    if re.match(r"^[-+]?(\d+\.?\d*|\.\d+)([eE][-+]?\d+)?$", text):
+        return json.dumps(text, ensure_ascii=False)
     return text
 
 

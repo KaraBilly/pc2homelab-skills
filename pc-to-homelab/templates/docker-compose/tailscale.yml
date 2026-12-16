@@ -13,8 +13,11 @@ services:
     image: ghcr.io/tailscale/tailscale:${TS_VERSION:-v1.80.2}
     restart: ${RESTART_POLICY:-unless-stopped}
     network_mode: host
+    # TS_AUTHKEY comes from tailscale.env (mode 0600). Set it there, then
+    # re-render: the value is reused from the existing env file.
+    env_file:
+      - tailscale.env
     environment:
-      TS_AUTHKEY: ${TS_AUTHKEY:?set TS_AUTHKEY in tailscale.env}
       TS_STATE_DIR: /var/lib/tailscale
       TS_USERSPACE: "false"
       TS_EXTRA_ARGS: ${TS_EXTRA_ARGS:---advertise-tags=tag:homelab}

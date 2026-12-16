@@ -74,12 +74,20 @@ done
 # Emit the resolved target keys, one per line, deduplicated.
 expand_targets() {
   if [ "$TARGET_LIST" = "all" ]; then
+    found=0
     for key in $ALL_TARGETS; do
       root="$(dest_root "$key")"
       if [ -d "$root" ]; then
         echo "$key"
+        found=1
       fi
     done
+    if [ "$found" -eq 0 ]; then
+      # A clean machine (or a CI runner) has no skills directory yet. Treat
+      # "all" as "claude" there so the default target is predictable instead
+      # of failing with an empty target list.
+      echo "claude"
+    fi
     return 0
   fi
   old_ifs="$IFS"

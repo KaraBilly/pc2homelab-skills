@@ -32,7 +32,7 @@ from lib import state as state_lib  # noqa: E402
 from lib.assessment import assess  # noqa: E402
 from lib.planner import build_plan, next_steps  # noqa: E402
 from lib.util import atomic_write_json, now_iso  # noqa: E402
-from lib.validation import classify_command, preflight as _unused_preflight, validate_plan  # noqa: E402
+from lib.validation import classify_command, validate_plan  # noqa: E402
 
 
 def _preflight_with_stub(plan: dict, inventory: dict) -> dict:
@@ -605,3 +605,261 @@ class TestManageStateCLI(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             payload = json.loads(result.stdout)
             self.assertEqual(payload["step"]["command"], "lsblk --json")
+
+
+class TestPlanDigestIntegrity(unittest.TestCase):
+    """Approval is bound to plan content, not to a string in the file."""
+
+    def test_digest_survives_yaml_round_trip(self):
+        from lib import planhash
+        for scope in ("phase1", "phase2", "phase3", "phase4", "all"):
+            plan = build_plan(make_inventory(), PRD_REQUIREMENTS, scope=scope)
+            loaded = simplyaml.loads(simplyaml.dump(plan))
+            self.assertEqual(loaded, plan, scope)
+            self.assertTrue(planhash.verify_plan_digest(loaded), scope)
+
+    def test_editing_a_step_invalidates_the_digest(self):
+        from lib import planhash
+        plan = build_plan(make_inventory(), PRD_REQUIREMENTS, scope="all")
+        for step in plan["steps"]:
+            if step["id"] == "install-os":
+                step["commands"] = ["dd if=/dev/zero of=/dev/sda bs=1M"]
+        self.assertFalse(planhash.verify_plan_digest(plan))
+
+    def test_bind_plan_refuses_a_tampered_plan(self):
+        plan = build_plan(make_inventory(), PRD_REQUIREMENTS, scope="all")
+        plan["steps"][0]["title"] = "edited after approval"
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(PermissionError):
+                state_lib.bind_plan(Path(tmp), plan)
+
+    def test_record_step_refuses_a_tampered_plan(self):
+        plan = build_plan(make_inventory(), PRD_REQUIREMENTS, scope="all")
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            state_lib.bind_plan(state_dir, plan)
+            state_lib.approve(state_dir, "plan", plan["plan_digest"])
+            edited = simplyaml.loads(simplyaml.dump(plan))
+            for step in edited["steps"]:
+                if step["id"] == "install-docker":
+                    step["commands"] = ["dd if=/dev/zero of=/dev/sda"]
+            with self.assertRaises(PermissionError):
+                state_lib.record_step(state_dir, "install-docker", "done",
+                                      plan["plan_digest"], level=2, plan=edited)
+
+    def test_validation_flags_digest_mismatch(self):
+        plan = build_plan(make_inventory(), PRD_REQUIREMENTS, scope="all")
+        for step in plan["steps"]:
+            if step["id"] == "install-os":
+                step["commands"] = ["dd if=/dev/zero of=/dev/sda bs=1M"]
+        result = validate_plan(plan)
+        self.assertFalse(result["ok"])
+        self.assertIn("plan-digest-mismatch",
+                      {f["code"] for f in result["findings"]})
+
+
+class TestStepLevelIsAuthoritative(unittest.TestCase):
+    """A caller cannot lower a step's level to slip past the approval gate."""
+
+    def test_level_argument_cannot_undercut_the_plan(self):
+        plan = build_plan(make_inventory(), PRD_REQUIREMENTS, scope="all")
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp)
+            state_lib.bind_plan(state_dir, plan)
+            with self.assertRaises(PermissionError):
+                # The plan says configure-storage is level 3; claiming 0 is ignored.
+                state_lib.record_step(state_dir, "configure-storage", "done",
+                                      plan["plan_digest"], level=0, plan=plan)
+
+    def test_unknown_step_is_rejected(self):
+        plan = build_plan(make_inventory(), PRD_REQUIREMENTS, scope="all")
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                state_lib.record_step(Path(tmp), "not-a-step", "done",
+                                      plan["plan_digest"], level=0, plan=plan)
+
+    def test_check_approval_reports_the_plan_level(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            plan = build_plan(make_inventory(), PRD_REQUIREMENTS, scope="all")
+            (Path(tmp) / "deployment_plan.yaml").write_text(simplyaml.dump(plan))
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "manage_state.py"),
+                 "--state-dir", tmp, "check-approval",
+                 "--step", "configure-storage", "--level", "0"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn("destructive", result.stdout.lower())
+
+
+class TestDependenciesAreEnforced(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state_dir = Path(self.tmp.name)
+        self.plan = build_plan(make_inventory(), PRD_REQUIREMENTS, scope="all")
+        (self.state_dir / "deployment_plan.yaml").write_text(simplyaml.dump(self.plan))
+        state_lib.bind_plan(self.state_dir, self.plan)
+        state_lib.approve(self.state_dir, "plan", self.plan["plan_digest"])
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_cannot_run_a_step_before_its_dependencies(self):
+        with self.assertRaises(PermissionError):
+            state_lib.record_step(self.state_dir, "deploy-immich", "done",
+                                  self.plan["plan_digest"], plan=self.plan)
+
+    def test_can_run_after_dependencies_are_done(self):
+        order = ["detect-hardware", "detect-disks", "detect-network",
+                 "assess-system", "review-plan", "install-os"]
+        for step_id in order:
+            level = next(s["level"] for s in self.plan["steps"] if s["id"] == step_id)
+            if level >= 3:
+                state_lib.approve(self.state_dir, f"destructive:{step_id}", "digest")
+                state_lib.record_step(self.state_dir, step_id, "running",
+                                      self.plan["plan_digest"], plan=self.plan,
+                                      confirmation="CONFIRM DESTRUCTIVE")
+            state_lib.record_step(self.state_dir, step_id, "done",
+                                  self.plan["plan_digest"], plan=self.plan)
+        entry = state_lib.record_step(self.state_dir, "bootstrap-host", "done",
+                                      self.plan["plan_digest"], plan=self.plan)
+        self.assertEqual(entry["status"], "done")
+
+
+class TestUnknownDiskIsNeverUsable(unittest.TestCase):
+    def test_unknown_data_risk_is_excluded_from_usable_disks(self):
+        from lib.assessment import _usable_data_disks
+        inventory = make_inventory(disk_count=2)
+        inventory["disks"][1]["data_risk"] = "unknown"
+        names = [d["name"] for d in _usable_data_disks(inventory)]
+        self.assertNotIn(inventory["disks"][1]["name"], names)
+
+    def test_preflight_rejects_an_unknown_risk_target(self):
+        plan = build_plan(make_inventory(), PRD_REQUIREMENTS)
+        inventory = make_inventory(disk_count=2)
+        inventory["disks"][1]["data_risk"] = "unknown"
+        inventory["disks"][1]["data_risk_reasons"] = ["contains partition sdb1 mounted"]
+        plan["approved_disk_targets"] = [{"name": inventory["disks"][1]["name"],
+                                          "serial": inventory["disks"][1]["serial"]}]
+        result = _preflight_with_stub(plan, inventory)
+        self.assertFalse(result["ok"])
+        self.assertIn("target-data-risk-unknown",
+                      {f["code"] for f in result["findings"]})
+
+    def test_plan_lists_candidates_but_not_approvals(self):
+        plan = build_plan(make_inventory(), PRD_REQUIREMENTS)
+        self.assertTrue(plan["candidate_disk_targets"])
+        self.assertNotIn("approved_disk_targets", plan)
+        for candidate in plan["candidate_disk_targets"]:
+            self.assertEqual(candidate["data_risk"], "safe_to_use")
+
+
+class TestConfirmTargets(unittest.TestCase):
+    def _run(self, state_dir, *args):
+        import subprocess
+        return subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "confirm_targets.py"),
+             "--state-dir", str(state_dir), *args],
+            capture_output=True, text=True,
+        )
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state_dir = Path(self.tmp.name)
+        self.plan = build_plan(make_inventory(), PRD_REQUIREMENTS, scope="phase2")
+        (self.state_dir / "deployment_plan.yaml").write_text(simplyaml.dump(self.plan))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_rejects_a_disk_that_is_not_a_candidate(self):
+        boot = next(d for d in make_inventory()["disks"] if d["boot_disk"])
+        result = self._run(self.state_dir, "--target", f"{boot['name']}:{boot['serial']}")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("not-a-candidate", result.stdout)
+
+    def test_rejects_a_mismatched_serial(self):
+        candidate = self.plan["candidate_disk_targets"][0]
+        result = self._run(self.state_dir, "--target", f"{candidate['name']}:WRONG")
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("serial-mismatch", result.stdout)
+
+    def test_confirms_a_candidate_and_changes_the_digest(self):
+        from lib import planhash
+        candidate = self.plan["candidate_disk_targets"][0]
+        result = self._run(self.state_dir, "--target",
+                           f"{candidate['name']}:{candidate['serial']}")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        loaded = simplyaml.load((self.state_dir / "deployment_plan.yaml"))
+        self.assertEqual(len(loaded["approved_disk_targets"]), 1)
+        self.assertNotEqual(loaded["plan_digest"], self.plan["plan_digest"])
+        self.assertTrue(planhash.verify_plan_digest(loaded))
+
+
+class TestSecretsStayOutOfCompose(unittest.TestCase):
+    def test_rerender_keeps_generated_passwords(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first = deploy.prepare("postgresql", Path(tmp), stack_root=tmp + "/s",
+                                   data_root=tmp + "/d")
+            env_path = Path(first["env_path"])
+            before = env_path.read_text(encoding="utf-8")
+            second = deploy.prepare("postgresql", Path(tmp), stack_root=tmp + "/s",
+                                    data_root=tmp + "/d")
+            self.assertEqual(before, Path(second["env_path"]).read_text(encoding="utf-8"))
+
+    def test_generated_password_is_used_on_first_render(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prepared = deploy.prepare("immich", Path(tmp), stack_root=tmp + "/s",
+                                      data_root=tmp + "/d")
+            env_text = Path(prepared["env_path"]).read_text(encoding="utf-8")
+            self.assertIn("DB_PASSWORD=", env_text)
+            self.assertNotIn("DB_PASSWORD=CHANGE_ME", env_text)
+
+    def test_compose_files_never_contain_a_secret(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for service_id in ("immich", "postgresql", "tailscale"):
+                prepared = deploy.prepare(service_id, Path(tmp),
+                                          stack_root=tmp + "/s", data_root=tmp + "/d")
+                rendered = Path(prepared["compose_path"]).read_text(encoding="utf-8")
+                for marker in ("DB_PASSWORD=", "POSTGRES_PASSWORD=", "TS_AUTHKEY="):
+                    self.assertNotIn(marker, rendered, f"{service_id}: {marker} leaked")
+
+    def test_existing_env_password_is_reused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            prepared = deploy.prepare("immich", Path(tmp), stack_root=tmp + "/s",
+                                      data_root=tmp + "/d")
+            env_path = Path(prepared["env_path"])
+            env_path.write_text("DB_PASSWORD=pinned-value\n", encoding="utf-8")
+            again = deploy.prepare("immich", Path(tmp), stack_root=tmp + "/s",
+                                   data_root=tmp + "/d")
+            self.assertIn("DB_PASSWORD=pinned-value",
+                          Path(again["env_path"]).read_text(encoding="utf-8"))
+
+
+class TestPlanCommandsExist(unittest.TestCase):
+    def test_every_plan_command_points_at_an_existing_flag(self):
+        """The plan must only emit commands this repo's CLIs accept."""
+        plan = build_plan(make_inventory(), PRD_REQUIREMENTS, scope="all")
+        scripts = {
+            "generate_plan.py": ROOT / "scripts" / "generate_plan.py",
+            "validate_system.py": ROOT / "scripts" / "validate_system.py",
+            "deploy_service.py": ROOT / "scripts" / "deploy_service.py",
+            "manage_state.py": ROOT / "scripts" / "manage_state.py",
+            "detect_hardware.py": ROOT / "scripts" / "detect_hardware.py",
+            "detect_disks.py": ROOT / "scripts" / "detect_disks.py",
+            "detect_network.py": ROOT / "scripts" / "detect_network.py",
+            "check_backup.py": ROOT / "scripts" / "check_backup.py",
+        }
+        for step in plan["steps"]:
+            texts = list(step.get("commands", [])) + [step.get("verify") or ""]
+            for text in texts:
+                if "python3 scripts/" not in text:
+                    continue
+                parts = text.split("python3 scripts/", 1)[1].split()
+                script = parts[0]
+                flags = [p for p in parts[1:] if p.startswith("--")]
+                self.assertIn(script, scripts, text)
+                source = scripts[script].read_text(encoding="utf-8")
+                for flag in flags:
+                    self.assertIn(f'"{flag}"', source, f"{script} has no {flag}: {text}")

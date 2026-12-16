@@ -112,6 +112,18 @@ python3 scripts/manage_state.py --state-dir state status
 - **Level 2**：先 `--check --diff`，向用户展示变更，得到确认后执行；用 `manage_state.py step --id X --status done` 记录。
 - **Level 3**：额外要求 `approve --kind destructive:<step-id>` 且执行时传 `confirmation="CONFIRM DESTRUCTIVE"`。确认前必须展示：目标设备路径、序列号、型号、容量、当前分区/文件系统/挂载、预计影响、回滚可能性（通常是"无"）、完整命令原文。
 
+**磁盘目标必须先落盘确认。** 计划里的 `candidate_disk_targets` 只是"探针证明为空"的候选，不是审批：
+
+```bash
+python3 scripts/confirm_targets.py --state-dir state --list          # 看候选
+python3 scripts/confirm_targets.py --state-dir state \
+  --target sdb:SERIAL_FROM_PROBE --note "用户确认 2026-…"             # 写入 approved_disk_targets
+```
+
+只有 `safe_to_use` 的盘能成为候选；`unknown` 一律拒绝。确认后计划 digest 会变，必须重新 `approve --kind plan`。
+
+**门禁由计划决定，不由命令行决定。** `manage_state.py step --level` 只是兼容参数：写入等级始终取计划里该步骤的 `level`；步骤存在性、依赖是否完成、计划内容与 digest 是否一致，都会被校验。篡改计划后任何 `step`/`bind-plan` 都会被拒，必须重新生成并重新审批。
+
 系统安装（`install-os`）是**人工门禁**：Agent 不能按 BIOS 键、不能插 U 盘。给用户可执行的分步说明（介质制作、BIOS 启动项、安装器选项），装完 SSH 回来继续。
 
 ---
@@ -127,8 +139,10 @@ python3 scripts/manage_state.py --state-dir state status
 | 系统/启动/Docker | `python3 scripts/detect_os.py --state-dir state --summary` |
 | 评估 + 计划 | `python3 scripts/generate_plan.py --state-dir state --requirements requirements.yaml [--scope all]` |
 | 计划校验 | `python3 scripts/generate_plan.py --check --state-dir state` |
+| 确认磁盘目标 | `python3 scripts/confirm_targets.py --state-dir state [--list\|--target NAME:SERIAL]` |
 | 安装指导（只输出步骤） | `python3 scripts/os_install_guide.py --os debian --device /dev/sdX --iso <iso>` |
 | 破坏性前置检查 | `python3 scripts/validate_system.py --state-dir state --preflight` |
+| 服务部署校验 | `python3 scripts/validate_system.py --service immich [--health]` |
 | 状态/审批 | `python3 scripts/manage_state.py --state-dir state status\|approve\|step` |
 | 渲染服务栈（不启动） | `python3 scripts/deploy_service.py --service immich --dry-run` |
 | 部署服务栈 | `python3 scripts/deploy_service.py --service immich --approved` |
@@ -136,10 +150,11 @@ python3 scripts/manage_state.py --state-dir state status
 | 健康报告 | `python3 scripts/health_check.py --state-dir state --json` |
 | 备份状态/恢复演练 | `python3 scripts/check_backup.py --state-dir state [--verify-last\|--restore-drill DIR]` |
 
-Ansible（阶段 2+，控制机需要 `ansible-core >= 2.15`）：
+Ansible（阶段 2+，控制机需要 `ansible-core >= 2.15`，并先安装 collection）：
 
 ```bash
-ansible-playbook -i inventory playbooks/prepare_system.yml --check --diff
+ansible-galaxy collection install -r requirements.yml
+ansible-playbook -i inventory playbooks/prepare_system.yml --check --diff -e confirm_package_changes=true
 ansible-playbook -i inventory playbooks/install_docker.yml -e confirm_package_changes=true
 ansible-playbook -i inventory playbooks/configure_storage.yml -e '{...}'   # Level 3，见文件头注释
 ansible-playbook -i inventory playbooks/configure_network.yml -e confirm_changes=true
