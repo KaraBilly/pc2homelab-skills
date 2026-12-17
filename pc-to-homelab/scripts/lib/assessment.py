@@ -28,6 +28,23 @@ REQUIREMENT_KEYS = (
     "max_downtime_hours",
 )
 
+# Defaults for anything the caller leaves out. These live here rather than in
+# generate_plan.py because assess() is the module that claims to be a pure,
+# independently testable function: a caller that passed {} used to get None
+# for every flag, so nothing was ever rejected and Unraid looked viable.
+REQUIREMENT_DEFAULTS = {
+    "photo_management": True,
+    "files_sharing": True,
+    "docker_apps": True,
+    "virtual_machines": False,
+    "remote_access": True,
+    "mcp_runtime": False,
+    "existing_data_must_be_preserved": True,
+    "budget_sensitive": False,
+    "admin_expertise": "comfortable",
+    "max_downtime_hours": 4,
+}
+
 
 def _load_config(name: str) -> Dict[str, Any]:
     return simplyaml.load(skill_root() / "configs" / name)
@@ -304,9 +321,13 @@ def _score_profile(profile: Dict[str, Any], inventory: Dict[str, Any],
 def assess(inventory: Dict[str, Any], requirements: Dict[str, Any]) -> Dict[str, Any]:
     hw = _load_config("hardware_profiles.yaml")
     profiles = _load_config("os_profiles.yaml").get("profiles", [])
-    req = {key: requirements.get(key) for key in REQUIREMENT_KEYS}
-    req.setdefault("admin_expertise", "comfortable")
-    req.setdefault("existing_data_must_be_preserved", True)
+    req = {key: requirements.get(key, REQUIREMENT_DEFAULTS.get(key))
+           for key in REQUIREMENT_KEYS}
+    # Requirement files may legitimately contain `key:` with no value, which
+    # parses as None; treat that as "not answered" too.
+    for key in REQUIREMENT_KEYS:
+        if req[key] is None:
+            req[key] = REQUIREMENT_DEFAULTS.get(key)
     req["zfs_priority"] = bool(requirements.get("zfs_priority"))
 
     cpu = inventory.get("cpu") or {}

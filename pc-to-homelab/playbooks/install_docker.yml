@@ -65,13 +65,18 @@
         mode: "0644"
 
     - name: Add Docker's apt repository
-      ansible.builtin.apt_repository:
-        repo: >-
-          deb [arch={{ ansible_facts['architecture'] | replace('x86_64','amd64') | replace('aarch64','arm64') }}
-          signed-by=/etc/apt/keyrings/docker.asc]
-          https://download.docker.com/linux/{{ ansible_facts['distribution'] | lower }}
-          {{ ansible_facts['distribution_release'] }} stable
-        filename: docker
+      # deb822_repository is part of ansible-core and replaces the
+      # apt_repository shortcut, which is scheduled for removal. It writes
+      # /etc/apt/sources.list.d/docker.sources in the deb822 format.
+      ansible.builtin.deb822_repository:
+        name: docker
+        types: deb
+        uris: https://download.docker.com/linux/{{ ansible_facts['distribution'] | lower }}
+        suites: "{{ ansible_facts['distribution_release'] }}"
+        components: stable
+        architectures: >-
+          {{ ansible_facts['architecture'] | replace('x86_64','amd64') | replace('aarch64','arm64') }}
+        signed_by: /etc/apt/keyrings/docker.asc
         state: present
 
     - name: Install Docker packages

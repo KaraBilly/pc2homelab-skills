@@ -69,10 +69,19 @@ Approval gates:
 
 ## backup_status.json
 
-`{ "jobs": { "restic-local": { "status", "repository", "tier", "offsite", "manifest" } } }`
+```json
+{ "jobs": { "restic-local": {
+    "status", "repository", "tier", "offsite", "manifest_dir", "manifest"
+} } }
+```
 
-`status` values that count as healthy: `ok`, `success`, `verified`. Anything else raises a
-warning in `health_check.py`.
+`status` values that count as healthy: `ok`, `success`, `verified`. `configured` means
+the timer exists but the job has not completed a run yet; `health_check.py` reports that
+as an `info` ("not run yet"), not a failure. Anything else raises a warning.
+
+`manifest_dir` is written by `playbooks/configure_backup.yml`. The backup script writes
+`<manifest_dir>/manifest.json` after every `restic backup`; `check_backup.py
+--restore-drill <dir> --manifest <that file>` hashes the restored tree against it.
 
 ## validation_report.json
 

@@ -26,26 +26,20 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from lib import simplyaml  # noqa: E402
-from lib.assessment import assess, render_markdown  # noqa: E402
+from lib.assessment import REQUIREMENT_DEFAULTS, assess, render_markdown  # noqa: E402
 from lib.collector import collect  # noqa: E402
 from lib.planner import build_plan  # noqa: E402
 from lib.util import atomic_write, atomic_write_json, print_json, resolve_state_dir, warn  # noqa: E402
 from lib.validation import validate_plan  # noqa: E402
 
 
+# Requirement defaults come from assessment.py so the two cannot drift. These
+# extra keys are only meaningful to the planner (they select plan steps) and
+# are not inputs to assess().
 DEFAULT_REQUIREMENTS = {
-    "photo_management": True,
-    "files_sharing": True,
-    "docker_apps": True,
-    "virtual_machines": False,
-    "remote_access": True,
-    "mcp_runtime": False,
+    **REQUIREMENT_DEFAULTS,
     "file_sync": False,
     "monitoring": True,
-    "existing_data_must_be_preserved": True,
-    "budget_sensitive": False,
-    "admin_expertise": "comfortable",
-    "max_downtime_hours": 4,
 }
 
 

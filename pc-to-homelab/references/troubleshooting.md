@@ -56,8 +56,9 @@ Never guess from the conversation alone.
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `backup-failed` | timer failed | `journalctl -u p2h-backup -n 100` |
-| restore drill hash mismatch | corrupt repo or wrong manifest base | run `restic check`; re-backup |
-| no manifest | backup never ran or was not recorded | run the job once, then record status |
+| `backup-not-run-yet` | job configured, no completed run | run `systemctl start p2h-backup.service` once |
+| restore drill hash mismatch | corrupt repo, or the drill checked the wrong tree | pass `--restore-drill <dir>`; it must be the restored copy, not the source |
+| no manifest | backup never ran | run the job once; it writes `<repository>/manifests/manifest.json` |
 
 ## Recovery rules
 

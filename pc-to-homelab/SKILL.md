@@ -148,7 +148,7 @@ python3 scripts/confirm_targets.py --state-dir state \
 | 部署服务栈 | `python3 scripts/deploy_service.py --service immich --approved` |
 | 停止服务栈（保留卷） | `python3 scripts/deploy_service.py --service immich --stop` |
 | 健康报告 | `python3 scripts/health_check.py --state-dir state --json` |
-| 备份状态/恢复演练 | `python3 scripts/check_backup.py --state-dir state [--verify-last\|--restore-drill DIR]` |
+| 备份状态/恢复演练 | `python3 scripts/check_backup.py --state-dir state [--verify-last\|--restore-drill DIR\|--write-manifest DIR --source PATH]` |
 
 Ansible（阶段 2+，控制机需要 `ansible-core >= 2.15`，并先安装 collection）：
 
@@ -192,7 +192,7 @@ ansible-playbook -i inventory playbooks/configure_monitoring.yml
 | `execution_state.json` | 审批记录、步骤状态、失败点、变更历史 |
 | `service_registry.json` | 已部署栈、镜像、时间 |
 | `storage_map.json` | 盘 → 文件系统 → 挂载点 → 序列号 |
-| `backup_status.json` | 备份任务状态与 manifest |
+| `backup_status.json` | 备份任务状态、`manifest_dir`（备份脚本每次运行后写 `manifest.json`） |
 | `validation_report.json` | 最近一次校验输出 |
 
 恢复流程：`manage_state.py status` → 看失败步骤 → 读该步骤 `abort_if`/`rollback` → 向用户报告并给修复方案 → 确认后从该步骤继续。计划 digest 变了（重新生成过计划）就必须重新审批。
