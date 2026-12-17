@@ -102,6 +102,60 @@ jobs:
           test -f "$HOME/.claude/skills/pc-to-homelab/SKILL.md"
           test -f "$HOME/.claude/skills/pc-to-homelab/requirements.yml"
 
+  npm-package:
+    name: npm package (pack, install, verify)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Package guard
+        working-directory: pc-to-homelab
+        run: node bin/check-package.js
+      - name: Pack and inspect the tarball
+        working-directory: pc-to-homelab
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          tgz="$(ls "$RUNNER_TEMP"/pc-to-homelab-*.tgz)"
+          tar -tzf "$tgz" | sed 's#^package/##' | sort > "$RUNNER_TEMP/list.txt"
+          # Runtime state, bytecode and caches must never ship.
+          if grep -E '__pycache__|\.pyc$|^state/[^.]' "$RUNNER_TEMP/list.txt"; then
+            echo "::error::tarball contains runtime state or bytecode"
+            exit 1
+          fi
+          for required in LICENSE SKILL.md install.sh requirements.yml \
+                          bin/cli.js scripts/confirm_targets.py configs/services.yaml; do
+            grep -qx "$required" "$RUNNER_TEMP/list.txt" \
+              || { echo "::error::tarball is missing $required"; exit 1; }
+          done
+      - name: npx install, verify and uninstall
+        working-directory: pc-to-homelab
+        run: |
+          tgz="$(ls "$RUNNER_TEMP"/pc-to-homelab-*.tgz)"
+          home="$(mktemp -d)"
+          mkdir -p "$home/.claude/skills"
+          run() { HOME="$home" npm exec --yes --package "$tgz" -- pc-to-homelab "$@"; }
+          run --target claude --copy
+          test -f "$home/.claude/skills/pc-to-homelab/SKILL.md"
+          test -f "$home/.claude/skills/pc-to-homelab/requirements.yml"
+          run --target claude --verify
+          # Uninstall without --dry-run must actually delete.
+          run --target claude --uninstall
+          test ! -e "$home/.claude/skills/pc-to-homelab"
+      - name: --link is refused inside the npx cache
+        working-directory: pc-to-homelab
+        run: |
+          tgz="$(ls "$RUNNER_TEMP"/pc-to-homelab-*.tgz)"
+          home="$(mktemp -d)"
+          mkdir -p "$home/.claude/skills"
+          if HOME="$home" npm exec --yes --package "$tgz" -- pc-to-homelab \
+               --target claude --link; then
+            echo "::error::--link was accepted under npx; it would leave a dangling symlink"
+            exit 1
+          fi
+          echo "--link refused as expected"
+
   ansible:
     name: ansible playbook syntax
     runs-on: ubuntu-latest
@@ -157,3 +211,7 @@ jobs:
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
           shellcheck --severity=error pc-to-homelab/install.sh pc-to-homelab/tests/run_integration.sh
+      - name: node --check the npm entry points
+        run: |
+          node --check pc-to-homelab/bin/cli.js
+          node --check pc-to-homelab/bin/check-package.js

@@ -1,0 +1,23 @@
+# Publishing filter. package.json "files" decides what may ship; this file
+# removes generated noise that lives inside those whitelisted directories.
+# npm publishes files listed here as ignored even when a parent is whitelisted.
+__pycache__/
+**/__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Runtime state written by the skill on a real machine.
+state/*
+!state/.gitignore
+
+# Installer backups and local pack output.
+*.bak-*
+*.tgz
+
+# OS / editor noise.
+.DS_Store
+.idea/
+.vscode/

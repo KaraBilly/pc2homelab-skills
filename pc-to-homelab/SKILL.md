@@ -207,6 +207,8 @@ ansible-playbook -i inventory playbooks/configure_monitoring.yml
 - **WorkBuddy / CodeBuddy**：复制到 `~/.workbuddy/skills/pc-to-homelab`（或 `~/.codebuddy/skills/`）；frontmatter 已含 `agent_created: true`。
 - **Codex / 其他**：支持 `~/.agents/skills` 的放那里；否则把目录放进项目并在提示里引用 `SKILL.md`。
 - 一键安装：`./install.sh --target workbuddy`（`--link` 软链 / `--copy` 复制；默认 `--dry-run` 只打印）。
+- 用 npm 发布版安装：`npx pc-to-homelab --target workbuddy --copy`，参数与 `install.sh` 相同；`--link` 在 npx 下会被拒绝（缓存会被删除）。
+- 装完补集合：`ansible-galaxy collection install -r <skills-dir>/pc-to-homelab/requirements.yml`。
 
 MCP 不是必需依赖。需要结构化调用时再加（PRD 第 8 节列了接口），当前全部能力通过 CLI 脚本暴露。
 

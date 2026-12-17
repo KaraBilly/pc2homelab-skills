@@ -19,6 +19,8 @@ Coverage:
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -863,3 +865,56 @@ class TestPlanCommandsExist(unittest.TestCase):
                 source = scripts[script].read_text(encoding="utf-8")
                 for flag in flags:
                     self.assertIn(f'"{flag}"', source, f"{script} has no {flag}: {text}")
+
+
+class TestInstallerLifecycle(unittest.TestCase):
+    """install.sh must do what it says, especially when driven by npx.
+
+    `npx pc-to-homelab --uninstall` used to run in the default dry-run mode:
+    it printed "remove ..." and exited 0 without removing anything, which
+    reads as success to anyone at a terminal.
+    """
+
+    def _run(self, home: Path, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", str(ROOT / "install.sh"), *args],
+            capture_output=True,
+            text=True,
+            env={**os.environ, "HOME": str(home)},
+        )
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self._tmp.name)
+        (self.home / ".claude" / "skills").mkdir(parents=True)
+        self.dest = self.home / ".claude" / "skills" / "pc-to-homelab"
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_copy_installs_and_verifies(self) -> None:
+        result = self._run(self.home, "--target", "claude", "--copy")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.dest / "SKILL.md").is_file())
+        self.assertTrue((self.dest / "requirements.yml").is_file())
+
+        verified = self._run(self.home, "--target", "claude", "--verify")
+        self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
+
+    def test_uninstall_actually_removes(self) -> None:
+        self._run(self.home, "--target", "claude", "--copy")
+        self.assertTrue(self.dest.exists())
+
+        result = self._run(self.home, "--target", "claude", "--uninstall")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.dest.exists(), "uninstall printed success but left the install")
+
+    def test_uninstall_honours_explicit_dry_run(self) -> None:
+        self._run(self.home, "--target", "claude", "--copy")
+        result = self._run(self.home, "--target", "claude", "--uninstall", "--dry-run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.dest.exists(), "--dry-run must not delete anything")
+
+    def test_verify_fails_when_not_installed(self) -> None:
+        result = self._run(self.home, "--target", "claude", "--verify")
+        self.assertNotEqual(result.returncode, 0)

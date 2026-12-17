@@ -29,6 +29,7 @@ set -eu
 SKILL_NAME="pc-to-homelab"
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
 MODE="dry-run"
+DRY_RUN_EXPLICIT=0
 TARGET_LIST=""
 UNINSTALL=0
 VERIFY_ONLY=0
@@ -61,13 +62,21 @@ while [ $# -gt 0 ]; do
       shift 2 ;;
     --copy) MODE="copy"; shift ;;
     --link) MODE="link"; shift ;;
-    --dry-run) MODE="dry-run"; shift ;;
+    --dry-run) MODE="dry-run"; DRY_RUN_EXPLICIT=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     --verify) VERIFY_ONLY=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $1 (see --help)" ;;
   esac
 done
+
+# --uninstall is an explicit request to remove something. Under the default
+# dry-run mode it used to print "remove ..." and exit 0 without removing
+# anything, which reads as success. Do the removal unless --dry-run was asked
+# for by name.
+if [ "$UNINSTALL" -eq 1 ] && [ "$MODE" = "dry-run" ] && [ "$DRY_RUN_EXPLICIT" -eq 0 ]; then
+  MODE="copy"
+fi
 
 [ -n "$TARGET_LIST" ] || TARGET_LIST="all"
 
