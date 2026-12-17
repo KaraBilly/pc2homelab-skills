@@ -66,8 +66,10 @@ services:
     container_name: immich_postgres
     image: docker.io/tensorchord/pgvecto-rs:${POSTGRES_VECTOR_VERSION}
     restart: ${RESTART_POLICY:-unless-stopped}
+    # POSTGRES_PASSWORD comes from immich.env (mode 0600), never from this file.
+    env_file:
+      - immich.env
     environment:
-      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in immich.env}
       POSTGRES_USER: ${DB_USERNAME:-immich}
       POSTGRES_DB: ${DB_DATABASE_NAME:-immich}
     volumes:

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from . import simplyaml
+from .planhash import verify_plan_digest
 from .util import atomic_write_json, mask_secret, now_iso, read_json
 
 STATE_FILE = "execution_state.json"
@@ -60,17 +61,38 @@ def approve(state_dir: Path, kind: str, digest: str, approver: str = "user",
 def record_step(state_dir: Path, step_id: str, status: str, plan_digest: str,
                 level: int = 0, command: Optional[str] = None,
                 error: Optional[str] = None, log_path: Optional[str] = None,
-                confirmation: Optional[str] = None) -> Dict[str, Any]:
-    """Record a step transition. Enforces approval gates."""
+                confirmation: Optional[str] = None,
+                plan: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Record a step transition. Enforces approval gates.
+
+    When `plan` is given, the caller-supplied `step_id` and `level` are ignored
+    in favour of the plan's own values. A caller cannot lower a step's risk
+    level to slip past the gate: the plan is the only source of truth for both
+    the step's declared level and its dependencies.
+    """
     allowed = ("pending", "running", "done", "failed", "skipped", "blocked")
     if status not in allowed:
         raise ValueError(f"status must be one of {allowed}")
     state = load_execution(state_dir)
 
+    plan_step = _find_step(plan, step_id) if plan else None
+    if plan is not None and plan_step is None:
+        raise ValueError(f"step {step_id} does not exist in the bound plan")
+    if plan_step is not None:
+        level = int(plan_step.get("level", level))
+        command = command if command is not None else None
+
     if state.get("plan") and state["plan"].get("digest") != plan_digest:
         raise PermissionError(
             "plan digest changed since this execution began; re-approve the new plan"
         )
+
+    if plan is not None and plan_digest:
+        if not verify_plan_digest(plan):
+            raise PermissionError(
+                "plan content no longer matches its digest (the plan was edited after "
+                "approval); regenerate and re-approve before recording steps"
+            )
 
     if status in ("running", "done") and level >= 2:
         approved = state["approvals"].get("plan")
@@ -85,6 +107,9 @@ def record_step(state_dir: Path, step_id: str, status: str, plan_digest: str,
             )
         if status == "running" and confirmation != "CONFIRM DESTRUCTIVE":
             raise PermissionError("destructive confirmation phrase missing or incorrect")
+
+    if status in ("running", "done") and plan_step is not None:
+        _require_dependencies_done(state, plan, plan_step)
 
     previous = state["steps"].get(step_id)
     entry = {
@@ -110,6 +135,33 @@ def record_step(state_dir: Path, step_id: str, status: str, plan_digest: str,
     return entry
 
 
+def _find_step(plan: Optional[Dict[str, Any]], step_id: str) -> Optional[Dict[str, Any]]:
+    for step in (plan or {}).get("steps", []):
+        if step.get("id") == step_id:
+            return step
+    return None
+
+
+def _require_dependencies_done(state: Dict[str, Any], plan: Dict[str, Any],
+                               plan_step: Dict[str, Any]) -> None:
+    """Refuse to start or finish a step whose prerequisites are not done.
+
+    Dependency order is what keeps a destructive step from being reached before
+    its verification. `next_steps()` reports the same order, but reporting is
+    not enforcement.
+    """
+    done = {"done", "skipped"}
+    missing = [
+        dep for dep in plan_step.get("depends_on", [])
+        if (state["steps"].get(dep) or {}).get("status") not in done
+    ]
+    if missing:
+        raise PermissionError(
+            f"step {plan_step.get('id')} depends on steps that are not done yet: "
+            f"{', '.join(missing)}"
+        )
+
+
 def _log(state: Dict[str, Any], event: str, payload: Dict[str, Any]) -> None:
     state.setdefault("history", []).append({
         "at": now_iso(),
@@ -125,7 +177,17 @@ def plan_digest_of(plan: Dict[str, Any]) -> str:
     return plan.get("plan_digest") or ""
 
 
+def plan_matches_digest(plan: Dict[str, Any]) -> bool:
+    """Public wrapper: does this plan's content still match its digest?"""
+    return verify_plan_digest(plan)
+
+
 def bind_plan(state_dir: Path, plan: Dict[str, Any]) -> Dict[str, Any]:
+    if not verify_plan_digest(plan):
+        raise PermissionError(
+            "plan content does not match its plan_digest; regenerate the plan "
+            "before binding it"
+        )
     digest = plan_digest_of(plan)
     state = load_execution(state_dir)
     state["plan"] = {

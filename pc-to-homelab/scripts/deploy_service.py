@@ -83,7 +83,6 @@ def main(argv=None) -> int:
     # Verify approval from state rather than trusting the flag alone.
     approved = False
     if args.approved:
-        import json
         from lib import state as state_lib, simplyaml
         execution = state_lib.load_execution(state_dir)
         plan_path = state_dir / "deployment_plan.yaml"

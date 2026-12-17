@@ -20,6 +20,7 @@
   become: true
   gather_facts: false
   vars:
+    homelab_root: /srv/homelab
     destructive_confirmation: ""
     required_phrase: "CONFIRM DESTRUCTIVE"
   tasks:
@@ -41,7 +42,9 @@
         quiet: true
 
     - name: Ensure required tools exist
-      ansible.builtin.command: "command -v {{ item }}"
+      ansible.builtin.shell: "command -v {{ item }}"
+      args:
+        executable: /bin/sh
       loop: [blkid, lsblk, mkfs.ext4]
       changed_when: false
 

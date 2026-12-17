@@ -29,6 +29,7 @@ set -eu
 SKILL_NAME="pc-to-homelab"
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"
 MODE="dry-run"
+DRY_RUN_EXPLICIT=0
 TARGET_LIST=""
 UNINSTALL=0
 VERIFY_ONLY=0
@@ -61,7 +62,7 @@ while [ $# -gt 0 ]; do
       shift 2 ;;
     --copy) MODE="copy"; shift ;;
     --link) MODE="link"; shift ;;
-    --dry-run) MODE="dry-run"; shift ;;
+    --dry-run) MODE="dry-run"; DRY_RUN_EXPLICIT=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     --verify) VERIFY_ONLY=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -69,17 +70,33 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# --uninstall is an explicit request to remove something. Under the default
+# dry-run mode it used to print "remove ..." and exit 0 without removing
+# anything, which reads as success. Do the removal unless --dry-run was asked
+# for by name.
+if [ "$UNINSTALL" -eq 1 ] && [ "$MODE" = "dry-run" ] && [ "$DRY_RUN_EXPLICIT" -eq 0 ]; then
+  MODE="copy"
+fi
+
 [ -n "$TARGET_LIST" ] || TARGET_LIST="all"
 
 # Emit the resolved target keys, one per line, deduplicated.
 expand_targets() {
   if [ "$TARGET_LIST" = "all" ]; then
+    found=0
     for key in $ALL_TARGETS; do
       root="$(dest_root "$key")"
       if [ -d "$root" ]; then
         echo "$key"
+        found=1
       fi
     done
+    if [ "$found" -eq 0 ]; then
+      # A clean machine (or a CI runner) has no skills directory yet. Treat
+      # "all" as "claude" there so the default target is predictable instead
+      # of failing with an empty target list.
+      echo "claude"
+    fi
     return 0
   fi
   old_ifs="$IFS"
@@ -101,6 +118,8 @@ verify_install() {
   [ -f "$dest/scripts/collect_system_info.py" ] || { echo "  missing scripts"; ok=1; }
   [ -f "$dest/configs/services.yaml" ] || { echo "  missing configs"; ok=1; }
   [ -f "$dest/references/storage_safety.md" ] || { echo "  missing references"; ok=1; }
+  [ -f "$dest/requirements.yml" ] || { echo "  missing ansible collection requirements"; ok=1; }
+  [ -f "$dest/scripts/confirm_targets.py" ] || { echo "  missing confirm_targets"; ok=1; }
   if [ -f "$dest/SKILL.md" ]; then
     head -1 "$dest/SKILL.md" | grep -q -- '^---$' || { echo "  frontmatter not at top"; ok=1; }
     grep -q "^name: $SKILL_NAME\$" "$dest/SKILL.md" || { echo "  frontmatter name mismatch"; ok=1; }
@@ -121,7 +140,7 @@ copy_tree() {
   mkdir -p "$dest"
   # Copy skill content only; never runtime state or caches.
   ( cd "$SRC_DIR" && tar -cf - \
-      SKILL.md README.md install.sh \
+      SKILL.md README.md install.sh requirements.yml \
       scripts configs references playbooks templates tests ) | ( cd "$dest" && tar -xf - )
   rm -rf "$dest/state"
   mkdir -p "$dest/state"

@@ -1,0 +1,58 @@
+{
+  "name": "pc-to-homelab",
+  "version": "1.0.0",
+  "description": "Turn an idle PC into a HomeLab/NAS: read-only hardware detection, storage planning, and gated deployment, packaged as an Agent Skill for Claude Code, Codex and other agent runtimes.",
+  "license": "Apache-2.0",
+  "author": "KaraBilly",
+  "homepage": "https://github.com/KaraBilly/pc2homelab-skills/tree/main/pc-to-homelab",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/KaraBilly/pc2homelab-skills.git",
+    "directory": "pc-to-homelab"
+  },
+  "bugs": {
+    "url": "https://github.com/KaraBilly/pc2homelab-skills/issues"
+  },
+  "keywords": [
+    "homelab",
+    "nas",
+    "agent-skill",
+    "claude-code",
+    "codex",
+    "ansible",
+    "docker",
+    "immich",
+    "self-hosted",
+    "tailscale"
+  ],
+  "bin": {
+    "pc-to-homelab": "bin/cli.js",
+    "p2h": "bin/cli.js"
+  },
+  "files": [
+    "bin/",
+    "SKILL.md",
+    "README.md",
+    "install.sh",
+    "requirements.yml",
+    "scripts/",
+    "configs/",
+    "references/",
+    "playbooks/",
+    "templates/",
+    "tests/",
+    "!**/__pycache__",
+    "!**/*.py[cod]",
+    "!**/*.bak-*"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "prepack": "node bin/check-package.js"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
+}

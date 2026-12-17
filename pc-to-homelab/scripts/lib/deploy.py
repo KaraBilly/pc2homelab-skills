@@ -29,6 +29,7 @@ from .util import (
     run_cmd,
     skill_root,
 )
+from .validation import public_port_exposures
 
 
 def load_service_catalog() -> Dict[str, Any]:
@@ -43,7 +44,32 @@ def find_service(service_id: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _env_for(service_id: str, data_root: str) -> Dict[str, str]:
+def _env_for(service_id: str, data_root: str,
+             existing: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """Build the stack env file.
+
+    Secrets are reused from an existing env file when one is present. Generating
+    a fresh password on every render would silently break a running database
+    whose volume still holds the old one, so re-rendering must be harmless.
+
+    Bind addresses and ports are reused the same way: network_security.md
+    documents that a user may bind a service to a LAN IP instead of loopback,
+    and that choice has to survive a re-render.
+    """
+    existing = existing or {}
+
+    def secret(name: str) -> str:
+        return existing.get(name) or _secret()
+
+    def kept(name: str, default: str) -> str:
+        """Reuse a non-secret setting the user already chose.
+
+        Without this, every re-render silently reset a user's LAN bind address
+        back to 127.0.0.1, and the documented "or a user-supplied LAN IP"
+        option could never take effect.
+        """
+        return existing.get(name) or default
+
     base = {
         "RESTART_POLICY": "unless-stopped",
         "TZ": os.environ.get("TZ", "Etc/UTC"),
@@ -58,18 +84,18 @@ def _env_for(service_id: str, data_root: str) -> Dict[str, str]:
             "MODEL_CACHE_LOCATION": f"{data_root}/immich/model-cache",
             "DB_USERNAME": "immich",
             "DB_DATABASE_NAME": "immich",
-            "DB_PASSWORD": _secret(),
+            "DB_PASSWORD": secret("DB_PASSWORD"),
             "REDIS_VERSION": "7.4-alpine",
             "POSTGRES_VECTOR_VERSION": "pg16-v0.3.0",
-            "IMMICH_PORT": "2283",
-            "IMMICH_BIND_IP": "127.0.0.1",
+            "IMMICH_PORT": kept("IMMICH_PORT", "2283"),
+            "IMMICH_BIND_IP": kept("IMMICH_BIND_IP", "127.0.0.1"),
         })
     elif service_id == "postgresql":
         base.update({
             "POSTGRES_VERSION": "16.4",
             "POSTGRES_USER": "homelab",
             "POSTGRES_DB": "homelab",
-            "POSTGRES_PASSWORD": _secret(),
+            "POSTGRES_PASSWORD": secret("POSTGRES_PASSWORD"),
             "PGDATA": f"{data_root}/postgres",
             "BACKUP_DIR": f"{data_root}/backups/postgres",
         })
@@ -78,30 +104,30 @@ def _env_for(service_id: str, data_root: str) -> Dict[str, str]:
     elif service_id == "tailscale":
         base.update({
             "TS_VERSION": "v1.80.2",
-            "TS_AUTHKEY": "CHANGE_ME_TAILSCALE_AUTHKEY",
+            "TS_AUTHKEY": existing.get("TS_AUTHKEY") or "CHANGE_ME_TAILSCALE_AUTHKEY",
             "TS_STATE_DIR_HOST": f"{data_root}/tailscale",
             "TS_EXTRA_ARGS": "--advertise-tags=tag:homelab",
         })
     elif service_id == "portainer":
         base.update({
             "PORTAINER_VERSION": "2.21.4",
-            "PORTAINER_PORT": "9443",
-            "PORTAINER_BIND_IP": "127.0.0.1",
+            "PORTAINER_PORT": kept("PORTAINER_PORT", "9443"),
+            "PORTAINER_BIND_IP": kept("PORTAINER_BIND_IP", "127.0.0.1"),
             "PORTAINER_DATA": f"{data_root}/portainer",
         })
     elif service_id == "syncthing":
         base.update({
             "SYNCTHING_VERSION": "1.28.0",
-            "SYNCTHING_UI_PORT": "8384",
-            "SYNCTHING_BIND_IP": "127.0.0.1",
+            "SYNCTHING_UI_PORT": kept("SYNCTHING_UI_PORT", "8384"),
+            "SYNCTHING_BIND_IP": kept("SYNCTHING_BIND_IP", "127.0.0.1"),
             "SYNCTHING_CONFIG": f"{data_root}/syncthing/config",
             "SYNCTHING_DATA": f"{data_root}/sync",
         })
     elif service_id == "uptime-kuma":
         base.update({
             "UPTIME_KUMA_VERSION": "1.23.16",
-            "UPTIME_KUMA_PORT": "3001",
-            "UPTIME_KUMA_BIND_IP": "127.0.0.1",
+            "UPTIME_KUMA_PORT": kept("UPTIME_KUMA_PORT", "3001"),
+            "UPTIME_KUMA_BIND_IP": kept("UPTIME_KUMA_BIND_IP", "127.0.0.1"),
             "UPTIME_KUMA_DATA": f"{data_root}/uptime-kuma",
         })
     elif service_id == "mcp-services":
@@ -111,6 +137,29 @@ def _env_for(service_id: str, data_root: str) -> Dict[str, str]:
 
 def _secret(length: int = 32) -> str:
     return secrets.token_urlsafe(length)
+
+
+# A secret variable name interpolated directly into compose text. Secrets must
+# reach a container through env_file (mode 0600), never through the compose file.
+_SECRET_TEMPLATE_RE = re.compile(r"\$\{(?:DB_PASSWORD|POSTGRES_PASSWORD|TS_AUTHKEY)\b")
+
+
+def _read_env_file(path: Path) -> Dict[str, str]:
+    """Read KEY=VALUE pairs from an existing env file (empty if absent)."""
+    if not path.exists():
+        return {}
+    values: Dict[str, str] = {}
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        values[key.strip()] = value
+    return values
 
 
 def _render(text: str, env: Dict[str, str]) -> str:
@@ -152,7 +201,9 @@ def prepare(service_id: str, state_dir: Path, stack_root: str,
     if not template.exists():
         return {"ok": False, "error": f"template missing: {template}"}
 
-    env = _env_for(service_id, data_root)
+    env_path = Path(stack_root) / service_id / f"{service_id}.env"
+    existing = _read_env_file(env_path)
+    env = _env_for(service_id, data_root, existing)
     rendered = _render(template.read_text(encoding="utf-8"), env)
     unresolved = sorted(set(re.findall(r"\$\{([A-Za-z_][A-Za-z0-9_]*)[^}]*\}", rendered)))
     if unresolved:
@@ -160,11 +211,17 @@ def prepare(service_id: str, state_dir: Path, stack_root: str,
             "ok": False,
             "error": f"unresolved template variables for {service_id}: {', '.join(unresolved)}",
         }
+    if _SECRET_TEMPLATE_RE.search(rendered):
+        return {
+            "ok": False,
+            "error": f"{service_id}: template interpolates a secret into the compose file; "
+                     "reference it through env_file instead",
+        }
     stack_dir = Path(stack_root) / service_id
     stack_dir.mkdir(parents=True, exist_ok=True)
     compose_path = stack_dir / "docker-compose.yml"
-    env_path = stack_dir / f"{service_id}.env"
     atomic_write(compose_path, rendered)
+    os.chmod(compose_path, 0o644)
     lines = []
     for key, value in env.items():
         lines.append(f"{key}={value}")
@@ -179,14 +236,19 @@ def prepare(service_id: str, state_dir: Path, stack_root: str,
 
     ports = _ports_in_compose(rendered)
     conflicts = [p for p in ports if _port_in_use(p)]
+    # Ports the skill must never publish beyond loopback. Checking the
+    # rendered text catches an operator who set *_BIND_IP=0.0.0.0 in the env
+    # file, which the templates default away from but cannot prevent.
+    exposed = public_port_exposures(rendered)
     return {
-        "ok": not conflicts,
+        "ok": not conflicts and not exposed,
         "service": service_id,
         "stack_dir": str(stack_dir),
         "compose_path": str(compose_path),
         "env_path": str(env_path),
         "ports_checked": ports,
         "port_conflicts": conflicts,
+        "public_port_exposures": exposed,
         "health_url": service.get("health_url"),
         "rendered": rendered,
         "env": {k: ("****" if "PASSWORD" in k or "KEY" in k or "SECRET" in k else v)
@@ -202,6 +264,12 @@ def dry_run_report(prepared: Dict[str, Any]) -> str:
     ]
     if prepared.get("port_conflicts"):
         lines.append(f"CONFLICT: ports already in use: {prepared['port_conflicts']}")
+    if prepared.get("public_port_exposures"):
+        lines.append(
+            "FORBIDDEN EXPOSURE: these ports are published beyond loopback: "
+            f"{prepared['public_port_exposures']}. Bind them to 127.0.0.1 and reach "
+            "them through Tailscale or an SSH tunnel."
+        )
     lines.append("Files that would be written:")
     lines.append(f"  {prepared.get('compose_path')}")
     lines.append(f"  {prepared.get('env_path')} (mode 600)")
@@ -228,6 +296,13 @@ def deploy(service_id: str, state_dir: Path, stack_root: str, data_root: str,
         return prepared
     if prepared["port_conflicts"]:
         return {"ok": False, "error": "port conflict", "port_conflicts": prepared["port_conflicts"]}
+    if prepared.get("public_port_exposures"):
+        return {
+            "ok": False,
+            "error": "forbidden port exposed beyond loopback",
+            "public_port_exposures": prepared["public_port_exposures"],
+            "hint": "Set the *_BIND_IP variable to 127.0.0.1; remote access goes through Tailscale.",
+        }
     if not approved:
         return {"ok": False, "error": "deployment requires plan approval (manage_state.py approve --kind plan)"}
     if not have("docker"):

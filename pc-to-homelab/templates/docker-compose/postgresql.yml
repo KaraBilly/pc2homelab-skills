@@ -6,8 +6,10 @@ services:
     container_name: homelab_postgres
     image: docker.io/library/postgres:${POSTGRES_VERSION:-16.4}
     restart: ${RESTART_POLICY:-unless-stopped}
+    # POSTGRES_PASSWORD comes from postgresql.env (mode 0600), never from this file.
+    env_file:
+      - postgresql.env
     environment:
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in postgresql.env}
       POSTGRES_USER: ${POSTGRES_USER:-homelab}
       POSTGRES_DB: ${POSTGRES_DB:-homelab}
     volumes:

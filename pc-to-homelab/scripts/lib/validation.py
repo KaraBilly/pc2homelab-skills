@@ -9,10 +9,12 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from typing import Any, Dict, List, Optional
 
 from . import simplyaml
+from .planhash import verify_plan_digest
 from .probes.disks import detect_disks
 from .util import skill_root
 
@@ -29,6 +31,130 @@ def classify_command(command: str) -> int:
         if re.search(rule["pattern"], command):
             level = max(level, int(rule.get("min_level", 0)))
     return level
+
+
+# Verbs and redirections that write. A command that merely reads a protected
+# path (`cat /etc/fstab`, `ls /etc/passwd`) is legitimate at level 0; only a
+# command that both names a protected path and mutates something is gated.
+_WRITE_HINT = re.compile(
+    r"(?<![\w-])("
+    r">>?|\btee\b|\bsed\s+-i\b|\bcp\b|\bmv\b|\binstall\b|\brm\b|\bchmod\b|"
+    r"\bchown\b|\btruncate\b|\bdd\b|\btouch\b|\bmkdir\b|\bln\b|\bpatch\b|"
+    r"\bansible\.builtin\.(copy|file|template|lineinfile|blockinfile|replace|shell|command)\b"
+    r")"
+)
+
+
+def protected_path_hits(command: str) -> List[str]:
+    """Return the protected paths a command would write to.
+
+    `protected_paths` in risk_levels.yaml used to be documentation only. A
+    command that writes to one of them must not pass as a low-risk step just
+    because the write goes through a tool the override list does not know.
+    Reads are ignored: inspecting /etc/fstab is part of ordinary detection.
+    """
+    if not _WRITE_HINT.search(command):
+        return []
+    config = _risk_config()
+    hits: List[str] = []
+    for raw in config.get("protected_paths", []):
+        path = str(raw)
+        if path.startswith("~/"):
+            # A home-relative path appears literally as ~/.ssh, or expanded as
+            # /home/<user>/.ssh. Matching only the stripped tail would miss
+            # both, because the character before it is `/` or `~`.
+            tail = re.escape(path[2:])
+            pattern = r"(?:~|/[\w.-]+)/" + tail + r"(?![\w-])"
+        else:
+            # Match a whole path segment: /boot must not match /bootleg, but
+            # /etc/sudoers must match /etc/sudoers.d/site.
+            pattern = r"(?<![\w./-])" + re.escape(path) + r"(?![\w-])"
+        if re.search(pattern, command):
+            hits.append(path)
+    return hits
+
+
+def _is_private_bind(bind: Optional[str]) -> bool:
+    """True when a compose bind address is loopback, RFC1918 or IPv6 ULA.
+
+    The skill distinguishes three tiers (network_security.md):
+      * loopback  - the default, always fine
+      * LAN       - a user may bind a service to a private address on purpose
+      * public    - never: 0.0.0.0/:: reach every interface, and a public
+                    address is reachable from the internet
+
+    Deliberately not `ipaddress.is_private`: it reports 0.0.0.0 and the
+    TEST-NET documentation ranges as private, which would wave through exactly
+    the all-interfaces bind this check exists to catch.
+    """
+    if not bind:
+        return False  # no address given: Docker binds all interfaces
+    if bind in ("127.0.0.1", "localhost", "::1", "[::1]"):
+        return True
+    address = bind.strip("[]")
+    if address in ("", "::", "0.0.0.0"):
+        return False  # the unspecified address: every interface
+    try:
+        parsed = ipaddress.ip_address(address)
+    except ValueError:
+        return False  # a hostname: cannot prove it is private
+    if parsed.is_loopback:
+        return True
+    lan = (
+        ipaddress.ip_network("10.0.0.0/8"),
+        ipaddress.ip_network("172.16.0.0/12"),
+        ipaddress.ip_network("192.168.0.0/16"),
+        ipaddress.ip_network("fc00::/7"),   # IPv6 unique local
+        ipaddress.ip_network("fe80::/10"),  # IPv6 link local
+    )
+    return any(parsed in network for network in lan)
+
+
+def public_port_exposures(compose_text: str) -> List[int]:
+    """Return forbidden ports published beyond the LAN.
+
+    A compose mapping like `"0.0.0.0:445:445"` — or `"445:445"`, which Docker
+    binds to every interface — exposes the service to the internet. A private
+    address such as `"192.168.8.24:9443:9443"` is the documented LAN option
+    and is allowed. Call this on rendered text, not on a template with
+    `${...}` placeholders.
+    """
+    config = _risk_config()
+    forbidden = {int(port) for port in config.get("forbidden_public_ports", [])}
+    exposed: List[int] = []
+    for match in re.finditer(r'"([^"$\n]+)"', compose_text):
+        for bind, host in _split_port_mapping(match.group(1).strip()):
+            if not host.isdigit():
+                continue
+            port = int(host)
+            if port not in forbidden:
+                continue
+            if _is_private_bind(bind):
+                continue
+            exposed.append(port)
+    return sorted(set(exposed))
+
+
+def _split_port_mapping(entry: str) -> List[tuple]:
+    """Split a compose port entry into (bind_address, host_port) pairs.
+
+    Handles `445:445`, `0.0.0.0:445:445`, `[::1]:445:445` and ranges. The
+    bracket form cannot be split on `:` because the address contains colons.
+    """
+    bind = None
+    rest = entry
+    if rest.startswith("["):
+        close = rest.find("]")
+        if close == -1:
+            return []
+        bind, rest = rest[: close + 1], rest[close + 1 :].lstrip(":")
+    elif rest.count(":") == 2:
+        bind, rest = rest.split(":", 1)
+    parts = rest.split(":")
+    if len(parts) != 2:
+        return []
+    host = parts[0].split("/", 1)[0]
+    return [(bind, host)]
 
 
 def validate_plan(plan: Dict[str, Any], execution: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -53,6 +179,12 @@ def validate_plan(plan: Dict[str, Any], execution: Optional[Dict[str, Any]] = No
     approved_plan = None
     if execution:
         approved_plan = (execution.get("approvals") or {}).get("plan")
+    if not verify_plan_digest(plan):
+        error(
+            "plan-digest-mismatch",
+            "Plan content does not match its plan_digest: the plan was edited after "
+            "generation. Regenerate the plan and re-approve it.",
+        )
     if approved_plan and approved_plan.get("digest") != plan.get("plan_digest"):
         error(
             "plan-digest-mismatch",
@@ -77,6 +209,17 @@ def validate_plan(plan: Dict[str, Any], execution: Optional[Dict[str, Any]] = No
                     "understated-risk",
                     f"Step {sid} declares level {step.get('level')} but command implies "
                     f"level {implied}: {command}",
+                    sid,
+                )
+            # A protected path is level 3 territory no matter which tool writes
+            # to it. Without this, swapping `tee` for `cp` or a Python one-liner
+            # would launder a boot-configuration edit down to level 1.
+            hits = protected_path_hits(command)
+            if hits and step.get("level", 0) < 3:
+                error(
+                    "protected-path",
+                    f"Step {sid} touches protected path(s) {', '.join(hits)} at level "
+                    f"{step.get('level')}; that requires level 3",
                     sid,
                 )
         if step.get("level") == 3:
@@ -187,12 +330,14 @@ def preflight(plan: Dict[str, Any]) -> Dict[str, Any]:
                 "message": f"Target disk {name} serial changed: expected {expected_serial}, "
                            f"found {disk.get('serial')}.",
             })
-        if disk.get("data_risk") == "protected":
+        if disk.get("data_risk") != "safe_to_use":
             errors += 1
             findings.append({
                 "severity": "error",
-                "code": "target-has-data",
-                "message": f"Target disk {name} is protected: {disk.get('data_risk_reasons')}",
+                "code": "target-data-risk-unknown" if disk.get("data_risk") == "unknown"
+                        else "target-has-data",
+                "message": f"Target disk {name} is not proven empty "
+                           f"(data_risk={disk.get('data_risk')}): {disk.get('data_risk_reasons')}",
             })
         if disk.get("boot_disk"):
             errors += 1

@@ -29,6 +29,11 @@ from lib.util import (  # noqa: E402
     run_cmd,
 )
 
+# Statuses that mean "this job ran and succeeded". "verified" additionally
+# means a restore drill passed. Anything else is either pending ("configured",
+# "running") or a failure, and callers should not have to guess which.
+BACKUP_HEALTHY_STATES = frozenset({"ok", "success", "verified"})
+
 
 def _memory() -> dict:
     text = read_text("/proc/meminfo") or ""
@@ -202,9 +207,19 @@ def collect_health(state_dir: Path) -> dict:
             overall = "warning"
     backups = _backups(state_dir)
     for job, info in (backups.get("jobs") or {}).items():
-        if info.get("status") not in ("ok", "success", "verified"):
+        status = info.get("status")
+        # The backup playbook records "configured" on a host that has a timer
+        # but has not completed its first run yet. That is a normal state, not
+        # a failure: reporting it as one made every freshly-deployed host look
+        # broken. It is still worth surfacing, because a backup that has never
+        # run is not a backup.
+        if status == "configured":
+            warnings.append({"code": "backup-not-run-yet", "severity": "info",
+                             "message": f"backup job {job} is configured but has not run yet; "
+                                        "run a restore drill before trusting it"})
+        elif status not in BACKUP_HEALTHY_STATES:
             warnings.append({"code": "backup-failed", "severity": "warning",
-                             "message": f"backup job {job} status={info.get('status')}"})
+                             "message": f"backup job {job} status={status}"})
             if overall == "ok":
                 overall = "warning"
 

@@ -21,7 +21,16 @@ Produced by `generate_plan.py`. Shape: `references/schemas/deployment_plan.schem
 
 Each step: `id, phase, title, kind, level, approval, idempotent, commands[], verify,
 abort_if, rollback, destructive_targets[], depends_on[], confirm_phrase, status`.
-`plan_digest` is a sha256 prefix over the canonical plan; approval binds to it.
+`plan_digest` is a sha256 prefix over the canonical plan, excluding volatile
+timestamps and the digest field itself. Execution and validation recompute it
+from the plan's content and compare: editing any step after approval
+invalidates that approval.
+
+`candidate_disk_targets` lists disks the probe proved empty. They are
+candidates, not approval. `scripts/confirm_targets.py --target NAME:SERIAL`
+re-verifies each serial against the candidate and writes
+`approved_disk_targets`; the plan digest changes at that point, so the plan
+must be approved again.
 
 ## execution_state.json
 
@@ -60,10 +69,19 @@ Approval gates:
 
 ## backup_status.json
 
-`{ "jobs": { "restic-local": { "status", "repository", "tier", "offsite", "manifest" } } }`
+```json
+{ "jobs": { "restic-local": {
+    "status", "repository", "tier", "offsite", "manifest_dir", "manifest"
+} } }
+```
 
-`status` values that count as healthy: `ok`, `success`, `verified`. Anything else raises a
-warning in `health_check.py`.
+`status` values that count as healthy: `ok`, `success`, `verified`. `configured` means
+the timer exists but the job has not completed a run yet; `health_check.py` reports that
+as an `info` ("not run yet"), not a failure. Anything else raises a warning.
+
+`manifest_dir` is written by `playbooks/configure_backup.yml`. The backup script writes
+`<manifest_dir>/manifest.json` after every `restic backup`; `check_backup.py
+--restore-drill <dir> --manifest <that file>` hashes the restored tree against it.
 
 ## validation_report.json
 

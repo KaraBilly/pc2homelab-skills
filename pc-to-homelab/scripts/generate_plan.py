@@ -26,39 +26,53 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from lib import simplyaml  # noqa: E402
-from lib.assessment import assess, render_markdown  # noqa: E402
+from lib.assessment import REQUIREMENT_DEFAULTS, assess, render_markdown  # noqa: E402
 from lib.collector import collect  # noqa: E402
 from lib.planner import build_plan  # noqa: E402
 from lib.util import atomic_write, atomic_write_json, print_json, resolve_state_dir, warn  # noqa: E402
 from lib.validation import validate_plan  # noqa: E402
 
 
+# Requirement defaults come from assessment.py so the two cannot drift. These
+# extra keys are only meaningful to the planner (they select plan steps) and
+# are not inputs to assess().
 DEFAULT_REQUIREMENTS = {
-    "photo_management": True,
-    "files_sharing": True,
-    "docker_apps": True,
-    "virtual_machines": False,
-    "remote_access": True,
-    "mcp_runtime": False,
+    **REQUIREMENT_DEFAULTS,
     "file_sync": False,
     "monitoring": True,
-    "existing_data_must_be_preserved": True,
-    "budget_sensitive": False,
-    "admin_expertise": "comfortable",
-    "max_downtime_hours": 4,
 }
 
 
-def _load_requirements(path: str | None) -> dict:
-    if not path:
-        warn("no --requirements given; using default assumptions. Ask the user to confirm them.")
+def _load_requirements(path: str | None, state_dir: Path | None = None) -> dict:
+    """Load requirements, falling back to well-known locations before defaults.
+
+    The skill documents `requirements.yaml` at the repo root, while the plan's
+    own assess step runs from the skill directory. Both work: an explicit
+    path wins, then <state>/requirements.yaml, then ./requirements.yaml, then
+    the documented defaults.
+    """
+    candidates = []
+    if path:
+        candidates.append(Path(path).expanduser())
+    if state_dir is not None:
+        candidates.append(Path(state_dir) / "requirements.yaml")
+    candidates.append(Path.cwd() / "requirements.yaml")
+    source = next((c for c in candidates if c.exists()), None)
+    if source is None:
+        if path:
+            raise SystemExit(
+                f"{path}: requirements file not found. Create it from "
+                "configs/requirements.example.yaml."
+            )
+        warn("no requirements file found; using default assumptions. "
+             "Ask the user to confirm them (copy configs/requirements.example.yaml).")
         return dict(DEFAULT_REQUIREMENTS)
-    data = simplyaml.load(path)
+    data = simplyaml.load(source)
     if not isinstance(data, dict):
-        raise SystemExit(f"{path}: requirements must be a mapping")
+        raise SystemExit(f"{source}: requirements must be a mapping")
     merged = dict(DEFAULT_REQUIREMENTS)
     merged.update(data)
-    merged["_source"] = str(path)
+    merged["_source"] = str(source)
     return merged
 
 
@@ -101,7 +115,7 @@ def main(argv=None) -> int:
         return 0 if result["ok"] else 1
 
     inventory = _load_inventory(state_dir, args.inventory)
-    requirements = _load_requirements(args.requirements)
+    requirements = _load_requirements(args.requirements, state_dir)
     plan = build_plan(inventory, requirements, scope=args.scope)
     assessment = assess(inventory, requirements)
 

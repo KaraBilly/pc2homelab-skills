@@ -17,11 +17,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import secrets
 import stat
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 RESULTS = []

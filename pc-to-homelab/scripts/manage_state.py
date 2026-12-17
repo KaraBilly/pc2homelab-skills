@@ -106,13 +106,15 @@ def main(argv=None) -> int:
 
         if args.subcommand == "step":
             plan_path = state_dir / "deployment_plan.yaml"
+            plan = None
             plan_digest = ""
             if plan_path.exists():
-                plan_digest = simplyaml.load(plan_path).get("plan_digest", "")
+                plan = simplyaml.load(plan_path)
+                plan_digest = plan.get("plan_digest", "")
             entry = state.record_step(
                 state_dir, args.id, args.status, plan_digest, level=args.level,
                 command=args.command, error=args.error, log_path=args.log_path,
-                confirmation=args.confirmation,
+                confirmation=args.confirmation, plan=plan,
             )
             print_json({"ok": True, "step": entry})
             return 0
@@ -135,17 +137,32 @@ def main(argv=None) -> int:
         if args.subcommand == "check-approval":
             current = state.load_execution(state_dir)
             plan_path = state_dir / "deployment_plan.yaml"
-            digest = simplyaml.load(plan_path).get("plan_digest") if plan_path.exists() else ""
-            if args.level >= 2:
+            plan = simplyaml.load(plan_path) if plan_path.exists() else None
+            digest = (plan or {}).get("plan_digest", "")
+            # The plan's own level wins over the caller's claim, so a caller
+            # cannot ask about a level-3 step at level 0 and be told "ok".
+            level = args.level
+            plan_step = state._find_step(plan, args.step) if plan else None
+            if plan_step is not None:
+                level = max(level, int(plan_step.get("level", 0)))
+                if plan_step.get("level", 0) >= 2 and plan and not state.plan_matches_digest(plan):
+                    print_json({"ok": False, "reason": "plan content does not match its digest"})
+                    return 1
+            if level >= 3:
+                if not (current.get("approvals") or {}).get("plan"):
+                    print_json({"ok": False,
+                                "reason": "plan approval missing; destructive step also needs "
+                                          f"destructive:{args.step}"})
+                    return 1
+                if not (current.get("approvals") or {}).get(f"destructive:{args.step}"):
+                    print_json({"ok": False, "reason": "destructive approval missing"})
+                    return 1
+            if level >= 2:
                 approved = (current.get("approvals") or {}).get("plan")
                 if not approved or approved.get("digest") != digest:
                     print_json({"ok": False, "reason": "plan approval missing or stale"})
                     return 1
-            if args.level >= 3:
-                if not (current.get("approvals") or {}).get(f"destructive:{args.step}"):
-                    print_json({"ok": False, "reason": "destructive approval missing"})
-                    return 1
-            print_json({"ok": True})
+            print_json({"ok": True, "level": level})
             return 0
     except PermissionError as exc:
         print_json({"ok": False, "error": str(exc)})

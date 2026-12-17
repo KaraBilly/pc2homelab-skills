@@ -41,8 +41,26 @@
           "notes": {"type": "array", "items": {"type": "string"}}
         }
       },
+      "candidate_disk_targets": {
+        "type": "array",
+        "description": "Disks the probe proved empty. Candidates only; never used by preflight until the user confirms them into approved_disk_targets.",
+        "items": {
+          "type": "object",
+          "required": ["name", "serial", "data_risk"],
+          "properties": {
+            "name": {"type": "string"},
+            "path": {"type": "string"},
+            "serial": {"type": "string"},
+            "model": {"type": "string"},
+            "size_bytes": {"type": "integer"},
+            "wwn": {"type": "string"},
+            "data_risk": {"const": "safe_to_use"}
+          }
+        }
+      },
       "approved_disk_targets": {
         "type": "array",
+        "description": "Targets the user confirmed with confirm_targets.py. Preflight compares these serials against the live disks.",
         "items": {
           "type": "object",
           "required": ["name", "serial"],
@@ -50,7 +68,10 @@
             "name": {"type": "string"},
             "serial": {"type": "string"},
             "path": {"type": "string"},
-            "size_bytes": {"type": "integer"}
+            "model": {"type": "string"},
+            "size_bytes": {"type": "integer"},
+            "wwn": {"type": "string"},
+            "confirmed_at": {"type": "string"}
           }
         }
       },

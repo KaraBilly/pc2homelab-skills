@@ -104,7 +104,7 @@
         mode: "0750"
 
     - name: Configure timezone
-      ansible.builtin.timezone:
+      community.general.timezone:
         name: "{{ homelab_timezone | default('Etc/UTC') }}"
 
     - name: Enable unattended security upgrades

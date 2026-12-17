@@ -65,6 +65,10 @@ confirmation_phrases:
 
 # Commands that are always classified at least at the given level regardless
 # of the step's declared level.
+#
+# These are a floor, not a complete classifier: a command nobody anticipated
+# still falls through at level 0. Rules cover the shapes that are destructive
+# *even though* they do not look like the obvious mkfs/dd case.
 command_overrides:
   - pattern: "\\bmkfs(\\.|\\s|$)"
     min_level: 3
@@ -86,17 +90,50 @@ command_overrides:
     min_level: 3
   - pattern: "\\bbootctl\\b"
     min_level: 3
-  - pattern: "\\bsystemctl\\s+(stop|disable)\\b"
+  # Recursive deletion of a real path. `rm -rf` on a build directory is not
+  # the same act as `rm -rf /srv/homelab/photos`, and the skill only ever
+  # legitimately does the former inside a stack directory.
+  - pattern: "\\brm\\s+(-[a-zA-Z]*[rf][a-zA-Z]*\\s+)+/(?!tmp/)"
+    min_level: 3
+  - pattern: "\\brm\\s+(-[a-zA-Z]*[rf][a-zA-Z]*\\s+)+(~|\\.\\.?)(\\s|$)"
+    min_level: 3
+  # Deleting containers with their volumes throws the data away; stopping
+  # them does not. `docker compose down -v` is the shape that destroys.
+  - pattern: "\\bdocker\\s+(rm|compose\\s+down)\\b.*(\\s-v\\b|--volumes)\\b"
+    min_level: 3
+  - pattern: "\\bdocker\\s+volume\\s+(rm|prune)\\b"
+    min_level: 3
+  - pattern: "\\bdocker\\s+system\\s+prune\\b.*(-a\\b|--all)"
+    min_level: 3
+  # Unpipelined download-and-execute. The skill's rules forbid this outright;
+  # classifying it as destructive stops a plan from declaring it level 1.
+  - pattern: "(curl|wget)\\b[^|]*\\|\\s*(sudo\\s+(-[A-Za-z]+\\s+)*)?(env\\s+)?(ba|z|k|da)?sh\\b"
+    min_level: 3
+  - pattern: "\\bsystemctl\\s+(stop|disable|mask)\\b"
     min_level: 2
-  - pattern: "\\bufw\\s+(allow|deny|enable)\\b"
+  - pattern: "\\bufw\\s+(allow|deny|enable)\\.?"
     min_level: 2
   - pattern: "\\biptables\\b|\\bnft\\b"
     min_level: 2
   - pattern: "\\bnetplan\\s+apply\\b"
     min_level: 2
-  - pattern: "\\bapt(-get)?\\s+(install|remove|purge)\\b"
+  - pattern: "\\bapt(-get)?\\s+(install|remove|purge|autoremove)\\b"
     min_level: 2
-  - pattern: "\\bdocker\\s+(rm|compose\\s+down)\\b"
+  - pattern: "\\bdocker\\s+(rm|rmi|compose\\s+(down|rm))\\b"
+    min_level: 2
+  - pattern: "\\bdocker\\s+(run|create)\\b.*--privileged\\b"
+    min_level: 2
+  - pattern: "\\bchmod\\s+(-[a-zA-Z]+\\s+)*(0?777|a\\+rwx)\\b"
+    min_level: 2
+  # Writing to a protected path. `>>` is included: appending to sshd_config
+  # or fstab is as consequential as overwriting it.
+  - pattern: "(>>?|\\btee\\s+(-a\\s+)?)\\s*(/etc/(fstab|ssh|crypttab|netplan|systemd)|/boot)\\b"
+    min_level: 3
+  - pattern: "\\bsed\\s+-i\\b[^;|&]*\\s(/etc/(fstab|ssh|crypttab|netplan|systemd)|/boot)\\b"
+    min_level: 3
+  - pattern: "\\buserdel\\b|\\bgroupdel\\b"
+    min_level: 2
+  - pattern: "\\bkill(all)?\\s+-9\\b"
     min_level: 2
   # Playbooks carry risk internally; the playbook name is the signal.
   - pattern: "configure_storage\\.ya?ml"

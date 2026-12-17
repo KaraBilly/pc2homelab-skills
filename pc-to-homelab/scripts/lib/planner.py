@@ -13,11 +13,10 @@ Safety contract enforced here:
 
 from __future__ import annotations
 
-import hashlib
 from typing import Any, Dict, List, Optional
 
-from . import simplyaml
 from .assessment import assess
+from .planhash import compute_plan_digest
 
 PLAN_VERSION = "1.0"
 
@@ -85,7 +84,7 @@ def _phase1_steps() -> List[Dict[str, Any]]:
         _step(
             "assess-system", "Assess OS fit and storage layout", 0, "phase1-plan",
             "readonly",
-            commands=["python3 scripts/generate_plan.py --requirements state/requirements.yaml"],
+            commands=["python3 scripts/generate_plan.py --requirements requirements.yaml"],
             verify="state/deployment_plan.yaml and state/assessment.md exist",
             depends_on=["detect-disks", "detect-network"],
         ),
@@ -187,9 +186,9 @@ def _phase3_steps(services: List[str]) -> List[Dict[str, Any]]:
             "compose",
             commands=[
                 "python3 scripts/deploy_service.py --service " + service + " --dry-run",
-                "python3 scripts/deploy_service.py --service " + service,
+                "python3 scripts/deploy_service.py --service " + service + " --approved",
             ],
-            verify=f"python3 scripts/validate_system.py --service {service}",
+            verify=f"python3 scripts/validate_system.py --service {service} --health",
             rollback=f"docker compose -p {service} down (volumes are kept)",
             description="Renders compose+env, checks ports, starts the stack, waits for health.",
             depends_on=["install-docker"],
@@ -270,6 +269,21 @@ def build_plan(inventory: Dict[str, Any], requirements: Dict[str, Any],
             "docs_url": assessment["recommended"]["docs_url"],
         },
         "storage_plan": assessment["storage_recommendation"],
+        # Disks the probe positively proved empty. These are candidates, not an
+        # approval: preflight refuses to proceed until the user confirms them
+        # and they are copied into approved_disk_targets.
+        "candidate_disk_targets": [
+            {
+                "name": disk.get("name"),
+                "path": disk.get("path"),
+                "serial": disk.get("serial"),
+                "model": disk.get("model"),
+                "size_bytes": disk.get("size_bytes"),
+                "wwn": disk.get("wwn"),
+                "data_risk": disk.get("data_risk"),
+            }
+            for disk in _candidate_disks(inventory)
+        ],
         "requirements": requirements,
         "phases": _phases_for(scope, os_id, services),
         "steps": steps,
@@ -290,8 +304,22 @@ def build_plan(inventory: Dict[str, Any], requirements: Dict[str, Any],
             "confidence": assessment["confidence"],
         },
     }
-    plan["plan_digest"] = _digest(plan)
+    plan["plan_digest"] = compute_plan_digest(plan)
     return plan
+
+
+def _candidate_disks(inventory: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Disks that could become data disks: not boot, proven empty, big enough."""
+    candidates = []
+    for disk in inventory.get("disks", []):
+        if disk.get("boot_disk"):
+            continue
+        if disk.get("data_risk") != "safe_to_use":
+            continue
+        if (disk.get("size_bytes") or 0) < 32 * 10 ** 9:
+            continue
+        candidates.append(disk)
+    return candidates
 
 
 def _services_for(requirements: Dict[str, Any]) -> List[str]:
@@ -320,15 +348,11 @@ def _services_for(requirements: Dict[str, Any]) -> List[str]:
 def _digest(payload: Any) -> str:
     """Digest of plan content, ignoring volatile timestamps.
 
-    Timestamps must not invalidate an approval: regenerating the same plan on
-    the same host should keep the same digest. Hostname, inventory digest and
-    every policy/step field still participate.
+    Kept for callers that hash a non-plan payload (e.g. the inventory digest).
+    Plans use `planhash.compute_plan_digest`, which also excludes the digest
+    field itself so it can be recomputed from a loaded plan.
     """
-    volatile = {"generated_at", "persisted_at", "inventory_generated_at",
-                "bound_at", "approved_at", "updated_at", "created_at"}
-    normalized = _strip_volatile(payload, volatile)
-    text = simplyaml.dump(normalized)
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+    return compute_plan_digest(payload)
 
 
 def _strip_volatile(value: Any, volatile: set) -> Any:
