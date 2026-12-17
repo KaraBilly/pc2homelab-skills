@@ -186,15 +186,22 @@ preflight 拒绝无目标、L2/L3 审批门禁、8 个 compose 模板渲染与 0
 ## 目录
 
 ```
-SKILL.md             Agent 唯一入口
-scripts/             检测、评估、计划、部署、健康检查（stdlib Python）
-playbooks/           Ansible：主机、存储、共享、Docker、备份、监控
-templates/           docker-compose、smb
-configs/             OS/硬件/存储/服务/风险目录
-references/          架构、系统支持、存储安全、网络安全、故障排查、Schema
-tests/               unittest 用例 + integration/（Docker 容器集成测试）
-state/               运行时状态（安装时清空，不入库）
+pc-to-homelab/       技能本体（npm 包，也是要装到 skills 目录的内容）
+  SKILL.md           Agent 唯一入口
+  scripts/           检测、评估、计划、部署、健康检查（stdlib Python）
+  playbooks/         Ansible：主机、存储、共享、Docker、备份、监控
+  templates/         docker-compose、smb
+  configs/           OS/硬件/存储/服务/风险目录
+  references/        架构、系统支持、存储安全、网络安全、故障排查、Schema
+  tests/             unittest 用例 + integration/（Docker 容器集成测试）
+  state/             运行时状态（安装时清空，不入库）
+  bin/               npm 入口（npx pc-to-homelab）
+PRD.md               需求文档（Phase 1–4）
+acceptance-report.html  验收报告
 ```
+
+`pc-to-homelab/README.md` 是本文件的副本：npm 发布时必须有一份 README 在包内，
+而软链接到包外会被 npm 丢弃。两份内容由 `bin/check-package.js` 校验一致。
 
 ## 兼容性
 

@@ -46,6 +46,21 @@ for (const rel of required) {
   if (!existsSync(path.join(root, rel))) fail('missing required file: ' + rel);
 }
 
+// The repo keeps its README at the root and the package carries a copy, because
+// npm drops a symlink that points outside the package (verified: the tarball ends
+// up with no README at all). Two copies can drift, so compare them here.
+const repoReadme = path.resolve(root, '..', 'README.md');
+if (existsSync(repoReadme) && existsSync(path.join(root, 'README.md'))) {
+  const rootText = readFileSync(repoReadme, 'utf8');
+  const pkgText = readFileSync(path.join(root, 'README.md'), 'utf8');
+  if (rootText !== pkgText) {
+    fail(
+      'pc-to-homelab/README.md differs from the repo-root README.md. ' +
+      'The root copy is the source of truth; run `cp README.md pc-to-homelab/README.md`.'
+    );
+  }
+}
+
 // 1. Ask npm what it would actually ship.
 const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 const pack = spawnSync(
